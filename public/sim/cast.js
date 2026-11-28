@@ -3742,7 +3742,7 @@ RPC.build = (id) => {
         const so = RPC.SCULPT_LIVE ? (ch._aiMade ? { voxel: Math.max(spec.voxel || 0.0024, 0.0034), targetTris: Math.min(spec.targetTris || 36000, 36000) } : {}) : { voxel: Math.max(spec.voxel, 0.0042), targetTris: Math.min(spec.targetTris, 26000) }; let done = false; /* AI-made characters: separate hinged jaws and, where they would fuse, separate arms (the shipped cast keeps its own skin exactly) */
         if (ch._aiMade) { try { const out = aiSculpt(ch, spec, so); mesh = out.mesh; ch.sculptStats = out.stats; done = true; } catch (e) { console.warn('[sculpt] separate pieces failed, using one skin', id, e); } }
         if (!done) { const r = RPC.sculpt.build(ch, spec, so); mesh = r.mesh; ch.sculptStats = r.stats; }
-        if (ck) { try { RPC._meshC = RPC._meshC || new Map(); RPC._meshC.set(ck, { mesh: cloneMeshData(mesh), stats: ch.sculptStats, hinge: ch.hingeParts ? ch.hingeParts.slice() : null, sep: ch.separatePieces ? ch.separatePieces.map((g) => g.slice()) : null }); while (RPC._meshC.size > 6) RPC._meshC.delete(RPC._meshC.keys().next().value); } catch (e) { /* ok */ } } }
+        if (ck) { try { RPC._meshC = RPC._meshC || new Map(); RPC._meshC.set(ck, { mesh: cloneMeshData(mesh), stats: ch.sculptStats, hinge: ch.hingeParts ? ch.hingeParts.slice() : null, sep: ch.separatePieces ? ch.separatePieces.map((g) => g.slice()) : null }); while (RPC._meshC.size > 6) RPC._meshC.delete(RPC._meshC.keys().next().value); try { if (RPC.sculptCacheSave) RPC.sculptCacheSave(ck, RPC._meshC.get(ck)); } catch (e2) { /* storage off */ } } catch (e) { /* ok */ } } }
       RPC.sculpt.apply(ch, spec, mesh); ch.sculptSpec = spec;
       // the pose the limbs were sculpted and weight-painted in (arms/flippers/wings out, legs apart), listed right after the rest pose
       if (spec.tpose && spec.tpose.length && ch.poses) { const P = {}; const tp = { rot: Object.fromEntries(spec.tpose.map((g) => [g.bones[0], [0, 0, g.angle]])) };
@@ -10598,8 +10598,20 @@ function castMain() {
   window.__rpCast = { CASTS, castState, select, startPlacement, focusOn, RPC, tc, studio, planRoute, NAV, groundY, viewBlock, Cast, addCast, makePuppet, stepWalk, runMotion, refreshUI, commit, castRoot, rigOverlay };
 }
 
+/* SCULPT CACHE: a body whose saved data no longer matches its builder is sculpted live - a long, page-freezing job on the main thread.
+   Its result is kept here per exact recipe (the key holds the builder's signature, so any change re-sculpts once), and loaded before the
+   characters are built, so that freeze happens once per browser instead of on every load */
+const SCULPT_DB = (() => { let dbp = null; const open = () => dbp || (dbp = new Promise((res) => { try { const r = indexedDB.open('rp_sculpt_cache', 1); r.onupgradeneeded = () => r.result.createObjectStore('m'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } }));
+  return { open }; })();
+RPC.sculptCacheSave = async (ck, entry) => { if (!ck || !entry) return; const db = await SCULPT_DB.open(); if (!db) return;
+  try { const t = db.transaction('m', 'readwrite'), st = t.objectStore('m'); st.put({ t: Date.now(), entry }, ck);
+    const kq = st.getAllKeys(); kq.onsuccess = () => { const ks = kq.result || []; if (ks.length > 8) { const tq = st.getAll(); tq.onsuccess = () => { const all = (tq.result || []).map((v, i) => [ks[i], v && v.t || 0]).sort((a, b) => a[1] - b[1]); for (const [k] of all.slice(0, all.length - 8)) st.delete(k); }; } }; } catch (e) { /* storage off */ } };
+RPC.sculptCacheLoad = async () => { const db = await SCULPT_DB.open(); if (!db) return; await new Promise((res) => { try { const st = db.transaction('m').objectStore('m'); const kq = st.getAllKeys(), vq = st.getAll(); let n = 0;
+    const fin = () => { if (++n < 2) return; try { RPC._meshC = RPC._meshC || new Map(); (kq.result || []).forEach((k, i) => { const v = (vq.result || [])[i]; if (v && v.entry && v.entry.mesh && !RPC._meshC.has(k)) RPC._meshC.set(k, v.entry); }); } catch (e) { /* ok */ } res(); };
+    kq.onsuccess = fin; vq.onsuccess = fin; kq.onerror = vq.onerror = () => res(); } catch (e) { res(); } }); };
+let SCULPT_PRELOADED = false;
 function waitForPark() {
-  if (window.__READY && window.__rp && window.__rp.park) { if (RPC.sculpt && RPC.SCULPT_DATA_Z && !RPC.SCULPT_DATA) { RPC.SCULPT_DATA = {}; RPC.sculpt.decodeAll().catch(() => {}).finally(waitForPark); return; } try { castMain(); } catch (e) { console.error('Cast failed to load', e); const n = document.createElement('div'); n.style.cssText = 'position:absolute;right:12px;top:12px;background:#3a1a12;color:#f1e7cf;padding:10px;border-radius:8px;font:13px sans-serif;z-index:9'; n.textContent = 'Characters failed to load: ' + e.message; document.body.appendChild(n); } }
+  if (window.__READY && window.__rp && window.__rp.park) { if (RPC.sculpt && RPC.SCULPT_DATA_Z && !RPC.SCULPT_DATA) { RPC.SCULPT_DATA = {}; RPC.sculpt.decodeAll().catch(() => {}).finally(waitForPark); return; } if (!SCULPT_PRELOADED) { SCULPT_PRELOADED = true; Promise.race([RPC.sculptCacheLoad(), new Promise((r) => setTimeout(r, 3000))]).catch(() => {}).finally(waitForPark); return; } try { castMain(); } catch (e) { console.error('Cast failed to load', e); const n = document.createElement('div'); n.style.cssText = 'position:absolute;right:12px;top:12px;background:#3a1a12;color:#f1e7cf;padding:10px;border-radius:8px;font:13px sans-serif;z-index:9'; n.textContent = 'Characters failed to load: ' + e.message; document.body.appendChild(n); } }
   else setTimeout(waitForPark, 120);
 }
 waitForPark();

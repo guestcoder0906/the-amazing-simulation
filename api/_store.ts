@@ -9,7 +9,8 @@ import { createHash } from 'node:crypto';
 // saved item can then only be changed or removed by whoever saved it (their device id) or the owner key.
 
 export const COLS = ['sbx_creations', 'sbx_anims', 'sbx_abilities', 'sbx_systems', 'sbx_scripts', 'sbx_music', 'sbx_alias', 'sbx_worlds'];
-const MAX_DOC = 900 * 1024; // bytes of JSON per item
+const MAX_DOC = 6 * 1024 * 1024; // bytes of JSON per item (a big character or world is sent and read in parts; see putPart / getPart)
+export const PART = 600000; // characters per part: one part always fits in one request or connector answer
 const RATE = { n: 240, sec: 600 }; // writes per caller per 10 minutes
 
 function rest() {
@@ -50,9 +51,19 @@ export const ids = (col: string) => wrap(async () => { if (!COLS.includes(col)) 
 /* the asked items that fit in `budget` bytes (always at least one); the rest come back in `more` */
 export const get = (col: string, want: string[], budget = 3.5e6) => wrap(async () => { if (!COLS.includes(col)) return { status: 400, body: { ok: false, error: 'not a library collection' } };
   want = want.filter(okId).slice(0, 200); const lens = want.length ? await redis(want.map((i) => ['HSTRLEN', 'lib:' + col, i])) : []; const take: string[] = [], more: string[] = []; let sum = 0;
-  want.forEach((i, k) => { const n = Number(lens[k] || 0); if (!n) return; if (take.length && sum + n > budget) more.push(i); else { take.push(i); sum += n; } });
+  const big: { id: string; size: number; parts: number }[] = [];
+  want.forEach((i, k) => { const n = Number(lens[k] || 0); if (!n) return; if (n > budget) { big.push({ id: i, size: n, parts: Math.ceil(n / PART) }); return; } /* too big for one answer: read it in parts */ if (take.length && sum + n > budget) more.push(i); else { take.push(i); sum += n; } });
   const docs: Record<string, unknown> = {}; if (take.length) { const [vals] = await redis([['HMGET', 'lib:' + col, ...take]]); (Array.isArray(vals) ? vals : []).forEach((s: unknown, k: number) => { if (s == null) return; const v = unpack(s); if (v) docs[take[k]] = v; }); }
-  return { status: 200, body: { ok: true, writes: writeMode(), col, docs, more } }; });
+  return { status: 200, body: { ok: true, writes: writeMode(), col, docs, more, big } }; });
+/* one part of a big item, as stored ({data, by, at} JSON text): the reader joins the parts in order and parses them */
+export const getPart = (col: string, id: string, k: number) => wrap(async () => { if (!COLS.includes(col) || !okId(id)) return { status: 400, body: { ok: false, error: 'bad collection or id' } }; const [row] = await redis([['HGET', 'lib:' + col, id]]); if (row == null) return { status: 404, body: { ok: false, error: 'no such item' } }; const t = String(row), n = Math.ceil(t.length / PART); k = Math.max(0, Math.floor(Number(k) || 0)); if (k >= n) return { status: 400, body: { ok: false, error: 'no such part' } }; return { status: 200, body: { ok: true, col, id, k, n, s: t.slice(k * PART, (k + 1) * PART) } }; });
+/* a big item is uploaded in parts (each kept for an hour), then committed: the parts are joined, checked and saved like any item */
+const okUp = (u: unknown) => typeof u === 'string' && /^[A-Za-z0-9_-]{8,48}$/.test(u);
+export const putPart = (b: { upload?: string; k?: number; n?: number; s?: string }) => wrap(async () => { const k = Math.floor(Number(b && b.k)), n = Math.floor(Number(b && b.n)); if (!okUp(b && b.upload) || !(n >= 1 && n <= Math.ceil(MAX_DOC / PART) + 1) || !(k >= 0 && k < n) || typeof (b && b.s) !== 'string' || String(b.s).length > PART + 1000) return { status: 400, body: { ok: false, error: 'bad part' } }; const key = 'lib:up:' + b.upload; await redis([['HSET', key, k, String(b.s)], ['HSET', key, 'n', n], ['EXPIRE', key, 3600]]); return { status: 200, body: { ok: true, k, n } }; });
+export const commit = (b: { upload?: string; col?: string; id?: unknown; device?: string; key?: string }, caller: string) => wrap(async () => { if (!okUp(b && b.upload)) return { status: 400, body: { ok: false, error: 'bad upload' } }; const key = 'lib:up:' + b.upload; const [nRaw] = await redis([['HGET', key, 'n']]); const n = Number(nRaw || 0); if (!n) return { status: 400, body: { ok: false, error: 'upload not found (parts expire after an hour)' } };
+  const [parts] = await redis([['HMGET', key, ...Array.from({ length: n }, (_, i) => String(i))]]); if (!Array.isArray(parts) || parts.some((x: unknown) => x == null)) return { status: 400, body: { ok: false, error: 'missing parts: send every part, then commit' } };
+  let data: unknown; try { data = JSON.parse(parts.map(String).join('')); } catch { return { status: 400, body: { ok: false, error: 'the parts do not join into valid JSON' } }; }
+  const r = await write({ op: 'set', col: b.col, id: b.id, data, device: b.device, key: b.key }, caller); if (r.status === 200) await redis([['DEL', key]]); return r; });
 /* save or delete one item */
 export const write = (b: { op?: string; col?: string; id?: unknown; data?: unknown; device?: string; key?: string }, caller: string) => wrap(async () => {
   const op = b && b.op === 'delete' ? 'delete' : 'set', col = String((b && b.col) || ''), id = b && b.id, device = String((b && b.device) || '').slice(0, 80); const mode = writeMode();
@@ -64,7 +75,7 @@ export const write = (b: { op?: string; col?: string; id?: unknown; data?: unkno
   if (!admin && !/^[A-Za-z0-9_\-]{8,80}$/.test(device)) return { status: 400, body: { ok: false, error: 'missing device id' } };
   if (!admin) { const k = 'lib:rate:' + createHash('sha256').update(caller).digest('hex').slice(0, 24); const [n] = await redis([['INCR', k]]); if (Number(n) === 1) await redis([['EXPIRE', k, RATE.sec]]); if (Number(n) > RATE.n) return { status: 429, body: { ok: false, error: 'too many saves - try again in a few minutes' } }; }
   const [cur] = await redis([['HGET', 'lib:' + col, String(id)]]); let prev: any = null; try { prev = cur ? JSON.parse(String(cur)) : null; } catch { prev = null; }
-  if (prev && !admin && prev.by && prev.by !== device) return { status: 403, body: { ok: false, error: 'saved by another player: only they (or the owner) can change or remove it' } };
+  if (prev && !admin && prev.by && prev.by !== device) return { status: 403, body: { ok: false, reason: 'not_yours', error: 'saved by another player: only they (or the owner) can change or remove it' } };
   if (op === 'delete') { await redis([['HDEL', 'lib:' + col, String(id)], ['HDEL', 'lib:at:' + col, String(id)], ['INCR', 'lib:ver']]); return { status: 200, body: { ok: true } }; }
   const data = b.data; if (!data || typeof data !== 'object' || Array.isArray(data)) return { status: 400, body: { ok: false, error: 'data must be an object' } };
   const clean: Record<string, unknown> = { ...(data as Record<string, unknown>) }; delete clean._by; delete clean._at; delete clean._savedAt; delete clean._shared;

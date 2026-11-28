@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { COLS, get, ids, index, write } from './_store.js';
+import { COLS, commit, get, getPart, ids, index, PART, putPart, write } from './_store.js';
 
 // Vercel serverless function: THE GLOBAL LIBRARY AS A claude.ai CONNECTOR (a remote MCP server, Streamable HTTP, stateless JSON
 // answers, no sign-in). The claude.ai artifact cannot reach the internet itself; once this address is added in claude.ai
@@ -15,6 +15,9 @@ const TOOLS = [
   { name: 'library_ids', description: 'The ids of one collection of the shared library, each with when it was last saved (ms).', inputSchema: { type: 'object', properties: { col: COL }, required: ['col'] }, annotations: { readOnlyHint: true } },
   { name: 'library_get', description: 'Read items of one collection by id. Returns the items that fit in one answer; the rest are listed in "more" to ask for next.', inputSchema: { type: 'object', properties: { col: COL, ids: { type: 'array', items: { type: 'string' }, maxItems: 200 } }, required: ['col', 'ids'] }, annotations: { readOnlyHint: true } },
   { name: 'library_put', description: 'Save one item to the shared library (replaces it). device = the saver\'s id: only that saver (or the owner key) may change it later.', inputSchema: { type: 'object', properties: { col: COL, id: { type: 'string' }, data: { type: 'object' }, device: { type: 'string' }, key: { type: 'string' } }, required: ['col', 'id', 'data', 'device'] }, annotations: { readOnlyHint: false, destructiveHint: false } },
+  { name: 'library_get_part', description: 'Read one part of a big item (library_get lists big items in "big" with their number of parts). Join the parts in order: they make the stored JSON {data, by, at}.', inputSchema: { type: 'object', properties: { col: COL, id: { type: 'string' }, k: { type: 'number' } }, required: ['col', 'id', 'k'] }, annotations: { readOnlyHint: true } },
+  { name: 'library_put_part', description: 'Upload one part of a big item (its JSON text cut into parts of at most ' + PART + ' characters), then call library_put_commit. upload = one id you choose for this upload.', inputSchema: { type: 'object', properties: { upload: { type: 'string' }, k: { type: 'number' }, n: { type: 'number' }, s: { type: 'string' } }, required: ['upload', 'k', 'n', 's'] }, annotations: { readOnlyHint: false, destructiveHint: false } },
+  { name: 'library_put_commit', description: 'Save a big item from its uploaded parts (same rules as library_put).', inputSchema: { type: 'object', properties: { upload: { type: 'string' }, col: COL, id: { type: 'string' }, device: { type: 'string' }, key: { type: 'string' } }, required: ['upload', 'col', 'id', 'device'] }, annotations: { readOnlyHint: false, destructiveHint: false } },
   { name: 'library_delete', description: 'Remove one item from the shared library (only its saver, or the owner key).', inputSchema: { type: 'object', properties: { col: COL, id: { type: 'string' }, device: { type: 'string' }, key: { type: 'string' } }, required: ['col', 'id', 'device'] }, annotations: { readOnlyHint: false, destructiveHint: true } },
 ];
 
@@ -29,6 +32,9 @@ async function callTool(name: string, a: any, caller: string) {
   if (name === 'library_ids') return ids(String(a.col || ''));
   if (name === 'library_get') return get(String(a.col || ''), Array.isArray(a.ids) ? a.ids.map(String) : [], 700000); /* one answer stays well under the connector's size limits */
   if (name === 'library_put') return write({ op: 'set', col: a.col, id: a.id, data: a.data, device: a.device, key: a.key }, caller + ':' + String(a.device || ''));
+  if (name === 'library_get_part') return getPart(String(a.col || ''), String(a.id || ''), Number(a.k));
+  if (name === 'library_put_part') return putPart({ upload: a.upload, k: a.k, n: a.n, s: a.s });
+  if (name === 'library_put_commit') return commit({ upload: a.upload, col: a.col, id: a.id, device: a.device, key: a.key }, caller + ':' + String(a.device || ''));
   if (name === 'library_delete') return write({ op: 'delete', col: a.col, id: a.id, device: a.device, key: a.key }, caller + ':' + String(a.device || ''));
   return { status: 404, body: { ok: false, error: 'no tool ' + name } };
 }

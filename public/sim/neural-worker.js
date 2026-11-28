@@ -200,15 +200,20 @@ function singPhrase(x0, sr, sp) {
   const sm = new Float32Array(nF); for (let i = 0; i < nF; i++) { let s = 0, n = 0; for (let k = i - 3; k <= i + 3; k++) if (k >= 0 && k < nF) { s += env[k]; n++; } sm[i] = s / n; }
   let peaks = []; const minGap = Math.round(0.07 * sr / hop), gmax = Math.max(...sm);
   for (let i = 1; i < nF - 1; i++) if (f[i] > 0 && sm[i] >= sm[i - 1] && sm[i] > sm[i + 1] && sm[i] > gmax * 0.12) { if (peaks.length && i - peaks[peaks.length - 1] < minGap) { if (sm[i] > sm[peaks[peaks.length - 1]]) peaks[peaks.length - 1] = i; } else peaks.push(i); }
-  if (!peaks.length || peaks.length < Math.ceil(K * 0.6)) return null; // far too few syllables found: the caller sings this line word by word
+  /* the sound's syllable count does not match the words': place the syllables by the TEXT and snap each boundary to the nearest loudness dip
+     (as speech does) instead of merging / splitting peaks, which could put a note on the wrong syllable */
+  const bT = peaks.length !== K ? syllableBounds(x, sr, f, hop, K, null) : null;
+  if (!bT && (!peaks.length || peaks.length < Math.ceil(K * 0.6))) return null; // far too few syllables found: the caller sings this line word by word
+  let bF; if (bT) { bF = bT; bF[0] = 0; bF[bF.length - 1] = nF; } else {
   const dipBetween = (a, b) => { let m = a, mv = Infinity; for (let i = a; i <= b; i++) if (sm[i] < mv) { mv = sm[i]; m = i; } return { m, mv }; };
   while (peaks.length > K) { // merge the two neighbouring centres with the shallowest dip between them (they are one syllable)
     let bi = 0, bs = -Infinity; for (let i = 0; i + 1 < peaks.length; i++) { const d = dipBetween(peaks[i], peaks[i + 1]).mv / Math.min(sm[peaks[i]], sm[peaks[i + 1]]); if (d > bs) { bs = d; bi = i; } }
     const keep = sm[peaks[bi]] >= sm[peaks[bi + 1]] ? peaks[bi] : peaks[bi + 1]; peaks.splice(bi, 2, keep);
   }
-  const bF = [0]; for (let i = 0; i + 1 < peaks.length; i++) bF.push(dipBetween(peaks[i], peaks[i + 1]).m); bF.push(nF);
+  bF = [0]; for (let i = 0; i + 1 < peaks.length; i++) bF.push(dipBetween(peaks[i], peaks[i + 1]).m); bF.push(nF);
   // gliding syllables (how-I, you-are) have no dip between them: split the longest voiced stretch at its weakest point until every syllable has its own piece
   while (bF.length - 1 < K) { let bi = -1, bl = 0; for (let k = 0; k + 1 < bF.length; k++) { let v = 0; for (let i = bF[k]; i < bF[k + 1]; i++) if (f[i] > 0) v++; if (v > bl) { bl = v; bi = k; } } if (bi < 0 || bl < 8) return null; const a = bF[bi], b = bF[bi + 1], q = Math.round((b - a) / 4); let m = Math.round((a + b) / 2), mv = Infinity; for (let i = a + q; i <= b - q; i++) if (sm[i] < mv) { mv = sm[i]; m = i; } bF.splice(bi + 1, 0, m); }
+  }
   // per-syllable time map: consonants keep their own length, the voiced part of each syllable stretches to fill its note
   const segOf = new Int32Array(nF); for (let k = 0; k < K; k++) for (let i = bF[k]; i < bF[k + 1]; i++) segOf[i] = k;
   const rate = new Float32Array(K);

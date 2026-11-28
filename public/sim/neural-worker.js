@@ -198,11 +198,12 @@ function singPhrase(x0, sr, sp) {
   // loudness envelope (25 ms), voiced frames only count as syllable centres
   const env = new Float32Array(nF); for (let i = 0; i < nF; i++) { const c = i * hop, w = Math.round(sr * 0.0125); let s = 0, n = 0; for (let k = Math.max(0, c - w); k < Math.min(N, c + w); k++) { s += x[k] * x[k]; n++; } env[i] = n ? Math.sqrt(s / n) : 0; }
   const sm = new Float32Array(nF); for (let i = 0; i < nF; i++) { let s = 0, n = 0; for (let k = i - 3; k <= i + 3; k++) if (k >= 0 && k < nF) { s += env[k]; n++; } sm[i] = s / n; }
+  const filled = new Uint8Array(nF);
   /* LINE ENDS: a spoken line ends falling into a creak or a breathy fade the pitch tracker cannot follow. Those frames were copied at the
      model's own (low, flat) pitch - the monotone, cracking tail at the end of a sung line. While the voice is still sounding (energy, no hiss)
      they now take the pitch just before, so they are tuned onto the note like the rest */
   { let gm = 0; for (let i = 0; i < nF; i++) if (sm[i] > gm) gm = sm[i]; const zc = (i) => { const c = i * hop; let z = 0, n = 0; for (let k = c + 1; k < Math.min(N, c + hop * 2); k++) { n++; if ((x[k] >= 0) !== (x[k - 1] >= 0)) z++; } return n ? z / n : 1; };
-    for (let i = 1; i < nF; i++) if (!(f[i] > 0) && f[i - 1] > 0) { let j = i; while (j < nF && j - i < 50 && !(f[j] > 0) && sm[j] > gm * 0.04 && zc(j) < 0.14) j++; for (let k = i; k < j; k++) f[k] = f[i - 1]; i = j; } }
+    for (let i = 1; i < nF; i++) if (!(f[i] > 0) && f[i - 1] > 0) { let j = i; while (j < nF && j - i < 12 && !(f[j] > 0) && sm[j] > gm * 0.06 && zc(j) < 0.14) j++; for (let k = i; k < j; k++) { f[k] = f[i - 1]; filled[k] = 1; } i = j; } } /* only a short creak right after the vowel (60 ms): a longer quiet tail is a murmur or a nasal, which hummed when it was tuned and held */
   let peaks = []; const minGap = Math.round(0.07 * sr / hop), gmax = Math.max(...sm);
   for (let i = 1; i < nF - 1; i++) if (f[i] > 0 && sm[i] >= sm[i - 1] && sm[i] > sm[i + 1] && sm[i] > gmax * 0.12) { if (peaks.length && i - peaks[peaks.length - 1] < minGap) { if (sm[i] > sm[peaks[peaks.length - 1]]) peaks[peaks.length - 1] = i; } else peaks.push(i); }
   /* the sound's syllable count does not match the words': place the syllables by the TEXT and snap each boundary to the nearest loudness dip
@@ -224,9 +225,15 @@ function singPhrase(x0, sr, sp) {
   const rate = new Float32Array(K);
   // only the strong, steady core of each vowel is held (never its weak / creaky edges: stretching those is what sounds like a crack)
   const core = new Uint8Array(nF);
-  for (let k = 0; k < K; k++) { let pk = 0; for (let i = bF[k]; i < bF[k + 1]; i++) if (f[i] > 0 && sm[i] > pk) pk = sm[i]; const want = Math.min(0.09, sp.syl[k].dur * 0.35) * sr / hop; for (const th of [0.5, 0.32, 0.2]) { let n = 0; for (let i = bF[k]; i < bF[k + 1]; i++) { core[i] = f[i] > 0 && sm[i] >= pk * th ? 1 : 0; n += core[i]; } if (n >= want) break; } } /* a quiet syllable (the soft last word of a line) gets enough of its vowel to hold: stretched from a sliver it was a looped buzz - the flat, cracking line end */
-  for (let k = 0; k < K; k++) { let V = 0, U = 0; for (let i = bF[k]; i < bF[k + 1]; i++) (core[i] ? (V += hop) : (U += hop)); const T = sp.syl[k].dur * sr; rate[k] = V > 0 ? Math.max(0.45, (T - Math.min(U, T * 0.6)) / V) : Math.max(0.5, T / Math.max(hop, U)); }
-  const oF = new Float64Array(nF + 1); for (let i = 0; i < nF; i++) { const k = segOf[i]; oF[i + 1] = oF[i] + hop * (core[i] ? rate[k] : Math.min(1, rate[k])); }
+  for (let k = 0; k < K; k++) { let pk = 0; for (let i = bF[k]; i < bF[k + 1]; i++) if (f[i] > 0 && sm[i] > pk) pk = sm[i]; const want = Math.min(0.09, sp.syl[k].dur * 0.35) * sr / hop; let pki = bF[k]; for (let i = bF[k]; i < bF[k + 1]; i++) if (f[i] > 0 && sm[i] >= pk) { pki = i; break; } for (const th of [0.5, 0.36, 0.26]) { for (let i = bF[k]; i < bF[k + 1]; i++) core[i] = 0; const ok = (i) => f[i] > 0 && !filled[i] && sm[i] >= pk * th; let n = 0; for (let i = pki; i < bF[k + 1] && ok(i); i++) { core[i] = 1; n++; } for (let i = pki - 1; i >= bF[k] && ok(i); i--) { core[i] = 1; n++; } if (n >= want) break; } } /* the held part is the vowel itself: grown outward from the syllable's loudest moment, never jumping over a dip into a fading tail, a nasal or a creak (held, those hummed) */ /* a quiet syllable (the soft last word of a line) gets enough of its vowel to hold: stretched from a sliver it was a looped buzz - the flat, cracking line end */
+  /* SUNG, NOT SPOKEN: on a held note the vowel takes the time and what comes after it in the syllable (a fading murmur, a nasal "-n /
+     -m", a creak) is closed quickly, in at most 90 ms, the way a singer holds "a-gai~~~n" - kept at its spoken length it hummed on for
+     a third of a second at the end of a line */
+  const tailF = new Float32Array(K).fill(1), lastCore = new Int32Array(K).fill(-1);
+  for (let k = 0; k < K; k++) { for (let i = bF[k]; i < bF[k + 1]; i++) if (core[i]) lastCore[k] = i; let V = 0, U = 0, Tl = 0; for (let i = bF[k]; i < bF[k + 1]; i++) { if (core[i]) V += hop; else if (lastCore[k] >= 0 && i > lastCore[k]) Tl += hop; else U += hop; } const T = sp.syl[k].dur * sr;
+    if (V > 0 && T > (V + U + Tl) * 1.15 && Tl > 0.09 * sr) tailF[k] = (0.09 * sr) / Tl; const Tt = Tl * tailF[k];
+    rate[k] = V > 0 ? Math.max(0.45, (T - Math.min(U + Tt, T * 0.6)) / V) : Math.max(0.5, T / Math.max(hop, U + Tl)); }
+  const oF = new Float64Array(nF + 1); for (let i = 0; i < nF; i++) { const k = segOf[i]; oF[i + 1] = oF[i] + hop * (core[i] ? rate[k] : lastCore[k] >= 0 && i > lastCore[k] ? Math.min(1, rate[k]) * tailF[k] : Math.min(1, rate[k])); }
   const L = Math.max(1, Math.round(oF[nF])); const segO = []; for (let k = 0; k <= K; k++) segO.push(k < K ? oF[bF[k]] : L);
   let fi = 0; const A = (ts) => { while (fi + 1 < nF && oF[fi + 1] <= ts) fi++; while (fi > 0 && oF[fi] > ts) fi--; const span = oF[fi + 1] - oF[fi] || 1; return fi * hop + ((ts - oF[fi]) / span) * hop; };
   const per = (i) => { const v = f[Math.min(nF - 1, Math.max(0, Math.round(i / hop)))]; return v > 0 ? sr / v : 0; };
@@ -280,7 +287,7 @@ function psolaOLA(x, sr, mk, L, A, ratioAt, rnd, human, tract) {
     if (p0 && p1) {
       const fr = m1 > m0 ? Math.max(0, Math.min(1, (ta - m0) / (m1 - m0))) : 0, pa = p0 + (p1 - p0) * fr;
       const ratio = Math.max(0.5, Math.min(2.2, ratioAt(ts, pa) || 1));
-      const sing = human === 'sing'; step = (pa / ratio) * (human ? 1 + (rnd() - 0.5) * (sing ? 0.004 : 0.01) : 1); const half = Math.max(8, Math.round(pa / tract), sing ? Math.round(step * 0.95) : 0), w0 = Math.min(1, step / half) * (human ? 1 + (rnd() - 0.5) * (sing ? 0.02 : 0.04) : 1), d0 = Math.round(ts); /* singing: lowered notes get grains as wide as their spacing (no gaps between grains - the rough, cracking buzz of a lowered voice), and steadier timing / level (held notes sound smooth, not shaky) */
+      const sing = human === 'sing'; step = (pa / ratio) * (human ? 1 + (rnd() - 0.5) * (sing ? 0.004 : 0.01) : 1); const half = Math.max(8, Math.round(pa / tract), sing ? Math.min(Math.round(step * 0.95), Math.round((pa / tract) * 1.6)) : 0), w0 = Math.min(1, step / half) * (human ? 1 + (rnd() - 0.5) * (sing ? 0.02 : 0.04) : 1), d0 = Math.round(ts); /* singing: lowered notes get grains as wide as their spacing (no gaps between grains - the rough, cracking buzz of a lowered voice), and steadier timing / level (held notes sound smooth, not shaky) */
       for (let k = -half; k <= half; k++) { const di = d0 + k; if (di < 0 || di >= y.length) continue; y[di] += (rd(m0 + k * tract) * (1 - fr) + rd(m1 + k * tract) * fr) * w0 * (0.5 + 0.5 * Math.cos((Math.PI * k) / half)); }
     } else { const half = Math.round(sr * 0.005); step = half; for (let k = -half; k <= half; k++) { const si = Math.round(ta) + k, di = Math.round(ts) + k; if (si < 0 || si >= N || di < 0 || di >= y.length) continue; y[di] += x[si] * (0.5 + 0.5 * Math.cos((Math.PI * k) / half)); } }
     ts += Math.max(8, step);

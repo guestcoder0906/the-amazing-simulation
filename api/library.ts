@@ -24,11 +24,18 @@ const COLS = ['sbx_creations', 'sbx_anims', 'sbx_abilities', 'sbx_systems', 'sbx
 const MAX_DOC = 900 * 1024; // bytes of JSON per item
 const RATE = { n: 120, sec: 600 }; // writes per IP per 10 minutes
 
+/* the database's settings under whatever names Vercel gave them: KV_REST_API_URL / _TOKEN, UPSTASH_REDIS_REST_URL / _TOKEN, the same
+   with a custom prefix (MYDB_KV_REST_API_URL...), or only a redis(s):// connection URL (its password is the REST token on Upstash) */
 function store() {
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
-  return url && token ? { url: url.replace(/\/+$/, ''), token } : null;
+  const env = process.env; const names = Object.keys(env);
+  const pick = (re: RegExp) => { const n = names.find((k) => re.test(k) && env[k]); return n ? String(env[n]) : ''; };
+  let url = env.KV_REST_API_URL || env.UPSTASH_REDIS_REST_URL || pick(/(^|_)(KV_REST_API_URL|REDIS_REST_URL|REST_API_URL)$/);
+  let token = env.KV_REST_API_TOKEN || env.UPSTASH_REDIS_REST_TOKEN || pick(/(^|_)(KV_REST_API_TOKEN|REDIS_REST_TOKEN|REST_API_TOKEN)$/);
+  if (!url || !token) { const ru = env.KV_URL || env.REDIS_URL || pick(/(^|_)(KV_URL|REDIS_URL)$/); try { const u = ru ? new URL(ru) : null; if (u && /^rediss?:$/.test(u.protocol) && u.password && /upstash\.io$/.test(u.hostname)) { url = url || 'https://' + u.hostname; token = token || decodeURIComponent(u.password); } } catch { /* not a URL */ } }
+  return url && token ? { url: String(url).replace(/\/+$/, ''), token: String(token) } : null;
 }
+/* for the "not set up" answer: which database-looking settings exist (names only, never their values) */
+const storeHint = () => Object.keys(process.env).filter((k) => /REDIS|KV_|UPSTASH/i.test(k)).slice(0, 12);
 async function redis(cmds: (string | number)[][]): Promise<any[]> {
   const s = store(); if (!s) throw Object.assign(new Error('no store'), { code: 503 });
   const r = await fetch(s.url + '/pipeline', { method: 'POST', headers: { authorization: 'Bearer ' + s.token, 'content-type': 'application/json' }, body: JSON.stringify(cmds) });
@@ -46,7 +53,7 @@ const sameKey = (a: string, b: string) => { if (!a || !b) return false; const x 
 export default async function handler(req: Req, res: Res) {
   res.setHeader('Cache-Control', 'no-store');
   const mode = (process.env.LIBRARY_WRITES || 'owner').toLowerCase() === 'everyone' ? 'everyone' : 'owner';
-  if (!store()) return res.status(503).json({ ok: false, error: 'the global library has no database yet: connect an Upstash Redis store to this Vercel project (Storage tab)', writes: mode });
+  if (!store()) return res.status(503).json({ ok: false, error: 'the global library has no database yet: connect an Upstash Redis store to this Vercel project (Storage tab), then redeploy', writes: mode, settings_seen: storeHint() });
   try {
     if (req.method === 'GET') {
       /* one collection per call, a page at a time (?col=&cursor=), so no answer ever passes the function's size limit; without col:

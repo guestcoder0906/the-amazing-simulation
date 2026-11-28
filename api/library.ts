@@ -36,8 +36,15 @@ function store() {
 }
 /* for the "not set up" answer: which database-looking settings exist (names only, never their values) */
 const storeHint = () => Object.keys(process.env).filter((k) => /REDIS|KV_|UPSTASH/i.test(k)).slice(0, 12);
+/* a plain Redis database (Vercel's Redis, Redis Cloud, ...: only a redis:// REDIS_URL, no web API) is reached over its own protocol with
+   the standard Node client; one connection is kept for as long as this function instance lives */
+const tcpUrl = () => { const env = process.env; const n = Object.keys(env).find((k) => /(^|_)(REDIS_URL|KV_URL)$/.test(k) && /^rediss?:\/\//.test(String(env[k] || ''))); return n ? String(env[n]) : ''; };
+let TCP: Promise<any> | null = null;
+async function tcpClient() { if (!TCP) TCP = (async () => { const { createClient } = await import('redis'); const c = createClient({ url: tcpUrl(), socket: { connectTimeout: 8000, reconnectStrategy: (n: number) => (n > 3 ? new Error('no connection') : 200 * n) } }); c.on('error', () => { /* reported on the call */ }); await c.connect(); return c; })().catch((e) => { TCP = null; throw e; }); return TCP; }
 async function redis(cmds: (string | number)[][]): Promise<any[]> {
-  const s = store(); if (!s) throw Object.assign(new Error('no store'), { code: 503 });
+  const s = store();
+  if (!s && tcpUrl()) { const c = await tcpClient(); const out: any[] = []; for (const cmd of cmds) { try { out.push(await c.sendCommand(cmd.map(String))); } catch (e: any) { if (/closed|connect|socket/i.test(String(e && e.message))) TCP = null; throw Object.assign(new Error('store: ' + String((e && e.message) || e).slice(0, 120)), { code: 502 }); } } return out; }
+  if (!s) throw Object.assign(new Error('no store'), { code: 503 });
   const r = await fetch(s.url + '/pipeline', { method: 'POST', headers: { authorization: 'Bearer ' + s.token, 'content-type': 'application/json' }, body: JSON.stringify(cmds) });
   if (!r.ok) throw Object.assign(new Error('store ' + r.status), { code: 502 });
   const j = (await r.json()) as { result?: unknown; error?: string }[]; return j.map((x) => { if (x && x.error) throw Object.assign(new Error(x.error), { code: 502 }); return x ? x.result : null; });
@@ -53,7 +60,7 @@ const sameKey = (a: string, b: string) => { if (!a || !b) return false; const x 
 export default async function handler(req: Req, res: Res) {
   res.setHeader('Cache-Control', 'no-store');
   const mode = (process.env.LIBRARY_WRITES || 'owner').toLowerCase() === 'everyone' ? 'everyone' : 'owner';
-  if (!store()) return res.status(503).json({ ok: false, error: 'the global library has no database yet: connect an Upstash Redis store to this Vercel project (Storage tab), then redeploy', writes: mode, settings_seen: storeHint() });
+  if (!store() && !tcpUrl()) return res.status(503).json({ ok: false, error: 'the global library has no database yet: connect an Upstash Redis store to this Vercel project (Storage tab), then redeploy', writes: mode, settings_seen: storeHint() });
   try {
     if (req.method === 'GET') {
       /* one collection per call, a page at a time (?col=&cursor=), so no answer ever passes the function's size limit; without col:
@@ -79,7 +86,7 @@ export default async function handler(req: Req, res: Res) {
     if (mode === 'owner' && !admin) return res.status(403).json({ ok: false, error: 'only the owner adds to the global library (enter the library key in the game)', writes: mode });
     if (!admin && !/^[A-Za-z0-9_\-]{8,80}$/.test(device)) return res.status(400).json({ ok: false, error: 'missing device id' });
     const ip = String((req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '?').split(',')[0].trim();
-    if (!admin) { const [n] = await redis([['INCR', 'lib:rate:' + ip], ['EXPIRE', 'lib:rate:' + ip, RATE.sec, 'NX']]); if (Number(n) > RATE.n) return res.status(429).json({ ok: false, error: 'too many saves - try again in a few minutes' }); }
+    if (!admin) { const [n] = await redis([['INCR', 'lib:rate:' + ip]]); if (Number(n) === 1) await redis([['EXPIRE', 'lib:rate:' + ip, RATE.sec]]); if (Number(n) > RATE.n) return res.status(429).json({ ok: false, error: 'too many saves - try again in a few minutes' }); }
     const [cur] = await redis([['HGET', 'lib:' + col, id]]); let prev: any = null; try { prev = cur ? JSON.parse(String(cur)) : null; } catch { prev = null; }
     if (prev && !admin && prev.by && prev.by !== device) return res.status(403).json({ ok: false, error: 'saved by another player: only they (or the owner) can change or remove it' });
     if (op === 'delete') { await redis([['HDEL', 'lib:' + col, id], ['INCR', 'lib:ver']]); return res.status(200).json({ ok: true }); }

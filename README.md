@@ -100,6 +100,16 @@ One-time setup on Vercel (the library answers "not set up" until this is done):
    Library items contain code that runs in every player's game, so only choose `everyone` if you trust every player.
 4. Redeploy. To use the same library from another Vercel project, connect the same Redis database to it.
 
+### The artifact, live
+
+The claude.ai artifact cannot reach the internet, so it syncs with this library through a claude.ai connector this site provides.
+Add it once: claude.ai -> Settings -> Connectors -> Add custom connector, name **Amazing Simulation Library** (exactly), URL
+`https://theamazingdigialcircus.vercel.app/api/connector`, then allow it when the artifact asks. From then on the artifact syncs both
+ways, live: new website saves come in, saves made in the artifact go to the website. It also copies website saves into the artifact's
+own shared database, so everyone who opens the artifact sees them, even without the connector. Until the connector is added and
+allowed, the artifact keeps working with its own shared library and the copy bundled at publish. It checks again every 30 seconds and
+whenever you come back to the tab, and starts syncing as soon as it can.
+
 The local version uses `SIM_LIBRARY_URL` (default `https://theamazingdigialcircus.vercel.app/api/library`).
 
 ## Deploy on Vercel

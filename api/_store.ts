@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-// THE GLOBAL LIBRARY'S STORE, shared by /api/library (the website and the local version) and /api/mcp (the claude.ai connector the
+// THE GLOBAL LIBRARY'S STORE, shared by /api/library (the website and the local version) and /api/connector (the claude.ai connector the
 // artifact syncs through). Files starting with "_" are not routes on Vercel.
 //
 // Storage: the Redis database connected to this Vercel project. Either a plain Redis (REDIS_URL, reached with the standard Node client)

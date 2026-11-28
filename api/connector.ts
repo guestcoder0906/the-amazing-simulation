@@ -3,7 +3,7 @@ import { COLS, get, ids, index, write } from './_store.js';
 
 // Vercel serverless function: THE GLOBAL LIBRARY AS A claude.ai CONNECTOR (a remote MCP server, Streamable HTTP, stateless JSON
 // answers, no sign-in). The claude.ai artifact cannot reach the internet itself; once this address is added in claude.ai
-// (Settings -> Connectors -> Add custom connector, name "Amazing Simulation Library", URL https://<this site>/api/mcp), the artifact
+// (Settings -> Connectors -> Add custom connector, name "Amazing Simulation Library", URL https://<this site>/api/connector), the artifact
 // syncs with the website's library through it, both ways, live. Same store, limits and write rules as /api/library (./_store.ts).
 
 type Req = IncomingMessage & { body?: unknown };

@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { get, ids, index, write } from './_store.js';
 
 // Vercel serverless function: THE GLOBAL LIBRARY over plain http - the website and the local version (its server forwards here) read
-// and save every shared asset through it. The claude.ai artifact syncs through /api/mcp (a connector) instead. The store, the limits
+// and save every shared asset through it. The claude.ai artifact syncs through /api/connector (a connector) instead. The store, the limits
 // and who may write are in ./_store.ts.
 //
 // GET  /api/library                      -> { ok, writes, ver, counts }

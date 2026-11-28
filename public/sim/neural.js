@@ -7,7 +7,14 @@
   'use strict';
   var BASE = (document.currentScript && document.currentScript.src) || new URL('sim/neural.js', location.href).href;
   var state = 'off'; // off | loading | ready | failed | unsupported
-  var worker = null, slow = 0, busyUntil = 0, nextId = 1, pending = new Map(), listeners = [], progress = {}, device = 'wasm', lastErr = '';
+  var worker = null, slow = 0, busyUntil = 0, nextId = 1, pending = new Map(), listeners = [], progress = {}, device = 'wasm', lastErr = '', GO = null, restarts = 0;
+  /* A STUCK WORKER IS RESTARTED: a line that never finishes kept the worker busy for good - every later line queued behind it, waited
+     90 s and fell back, so after a while the natural voices were gone for the rest of the visit. Now the worker is replaced (the model
+     comes from the browser's cache, a few seconds) and the voices carry on */
+  function restart(why) { if (!GO || restarts >= 6) return; restarts++; console.info('[neural voice] the voice worker got stuck (' + why + '): restarting it');
+    var old = worker; worker = null; try { if (old) old.terminate(); } catch (e) { /* ok */ } pending.forEach(function (p) { try { p.rej(new Error('neural voice restarting')); } catch (e) { /* ok */ } }); pending.clear();
+    state = 'loading'; emit(); try { GO(device); } catch (e) { state = 'failed'; lastErr = String(e && e.message || e); emit(); } }
+  setInterval(function () { if (restarts > 0) restarts = Math.max(0, restarts - 1); }, 600000); /* restarts allowed again over time */
 
   // ---------------------------------------------------------------- device support
   function supported() {
@@ -35,7 +42,7 @@
     if (!supported()) { state = 'unsupported'; emit(); return; }
     state = 'loading'; emit();
     var go = function (dev) {
-      device = dev;
+      device = dev; GO = go;
       try { worker = new Worker(new URL('./neural-worker.js', BASE), { type: 'module' }); }
       catch (e) { state = 'failed'; lastErr = String(e && e.message || e); emit(); return; }
       worker.onmessage = function (ev) {
@@ -70,6 +77,7 @@
     if (cv && cv.targetHz && cv.baseF0 && shape && !shape.phrase && !Array.isArray(shape.notes)) { var cal = Math.max(0.5, Math.min(2.2, cv.targetHz / cv.baseF0)) * (cv.corr || 1); shape = Object.assign({}, shape, { ratio: Math.max(0.45, Math.min(2.3, (shape.ratio || 1) / (cv.k || 1) * cal)) }); }
     if (!worker || (state !== 'ready' && !(mum && state === 'loading'))) return Promise.reject(new Error('neural voice not ready'));
     var id = nextId++;
+    { var waiting = []; pending.forEach(function (p, k) { if (!p.started) waiting.push(k); }); while (waiting.length >= 6) { var old = waiting.shift(), po = pending.get(old); pending.delete(old); try { worker.postMessage({ type: 'cancel', id: old }); } catch (e) { /* ok */ } try { po.rej(new Error('neural voice busy (too many lines at once)')); } catch (e) { /* ok */ } } }
     return new Promise(function (res, rej) {
       var now = performance.now(); if (!pending.size) busyUntil = now; var res0 = res; res = function (r) { try { if (cv && cv.targetHz && !cv.baseF0 && r && r.f0 > 40) { cv.baseF0 = r.f0; try { var bf = JSON.parse(localStorage.getItem('nv_basef0') || '{}'); bf[voice] = r.f0; localStorage.setItem('nv_basef0', JSON.stringify(bf)); } catch (e) { /* ok */ } } else if (cv && cv.targetHz && cv.baseF0 && !cv.calibrating && r && r.outF0 > 40) cv.corr = Math.max(0.6, Math.min(1.7, (cv.corr || 1) * Math.pow(cv.targetHz / r.outF0, 0.6))); /* closed loop: each spoken line's real pitch nudges the next ones onto the design */ } catch (e) { /* ok */ } res0(r); }; pending.set(id, { res: res, rej: rej, t: now });
       worker.postMessage({ type: 'gen', id: id, text: text, voice: voice, speed: Math.max(0.5, Math.min(2, speed || 1)), shape: mum ? null : (shape || null), device: device,
@@ -77,8 +85,8 @@
       /* WAITING and MAKING are timed separately: with several characters talking, lines queue up behind each other, and a 45 s clock
          that started at queueing timed out lines that had not even begun (after a while every line fell back). A line gets 45 s once the
          model STARTS it; one that waited over 90 s in the queue is no longer timely and is skipped (the worker never makes it) */
-      var ent = pending.get(id); var qT = setTimeout(function () { if (pending.has(id) && !ent.started) { pending.delete(id); try { worker.postMessage({ type: 'cancel', id: id }); } catch (e) { /* ok */ } rej(new Error('neural voice timeout (waited too long in the queue)')); } }, 90000);
-      if (ent) ent.arm = function () { ent.started = true; clearTimeout(qT); setTimeout(function () { if (pending.has(id)) { pending.delete(id); rej(new Error('neural voice timeout')); } }, 45000); };
+      var ent = pending.get(id); var qT = setTimeout(function () { if (pending.has(id) && !ent.started) { var anyOn = false; pending.forEach(function (p) { if (p.started) anyOn = true; }); if (!anyOn) { restart('lines waited 90 s and none started'); return; } pending.delete(id); try { worker.postMessage({ type: 'cancel', id: id }); } catch (e) { /* ok */ } rej(new Error('neural voice timeout (waited too long in the queue)')); } }, 90000);
+      if (ent) ent.arm = function () { ent.started = true; clearTimeout(qT); setTimeout(function () { if (pending.has(id)) { pending.delete(id); rej(new Error('neural voice timeout')); restart('a line took over 45 s'); } }, 45000); };
     });
   }
 

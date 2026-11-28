@@ -100,7 +100,7 @@ One-time setup on Vercel (the library answers "not set up" until this is done):
    Library items contain code that runs in every player's game, so only choose `everyone` if you trust every player.
 4. Redeploy. To use the same library from another Vercel project, connect the same Redis database to it.
 
-The local version uses `SIM_LIBRARY_URL` (default `https://the-amazing-simulation-play.vercel.app/api/library`).
+The local version uses `SIM_LIBRARY_URL` (default `https://theamazingdigialcircus.vercel.app/api/library`).
 
 ## Deploy on Vercel
 

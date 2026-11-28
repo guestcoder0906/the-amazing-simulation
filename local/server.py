@@ -611,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
     def _library(self, method: str, raw):
         """THE GLOBAL LIBRARY: the local version reads and saves the same shared library as the website (SIM_LIBRARY_URL, default the
         public site). Without internet the game keeps saving on this computer and sends the saves when it can."""
-        base = os.environ.get("SIM_LIBRARY_URL", "https://the-amazing-simulation-play.vercel.app/api/library").rstrip("/")
+        base = os.environ.get("SIM_LIBRARY_URL", "https://theamazingdigialcircus.vercel.app/api/library").rstrip("/")
         q = urlparse(self.path).query
         url = base + ("?" + q if q and method == "GET" else "")
         try:

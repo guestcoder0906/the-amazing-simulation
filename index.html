@@ -854,6 +854,64 @@ window.addEventListener('error',function(e){if(done||!e||!e.message||/ResizeObse
     return (j.content || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join(''); };
   window.localAI.hearClip = function (blob, context) { return hearAudio(blob, context); }; /* Gemini when there is a key, else listening on this device */
   var DICTATION = null;
+  /* ===== THE GLOBAL LIBRARY: saved assets shared by every player =====
+     The library collections (creations and characters, animations, actions, systems, scripts, songs, named worlds) are read from
+     the shared library and merged with what this device saved; every save and delete goes to this device first (it works offline and
+     nothing is lost) and then to the shared library, queued and retried until it is there. Everything else (settings, the autosave,
+     keys) stays on the device. The shared side is the site's /api/library (this site, and the local version through its server), or,
+     inside the claude.ai artifact, the artifact's own shared database plus the copy of the global library bundled into it. */
+  var SHARED_COLS = /^sbx_(creations|anims|abilities|systems|scripts|music|alias|worlds)$/;
+  var LIB = window.SIM_LIBRARY = window.SIM_LIBRARY || { state: 'unknown', writes: '', err: '', via: '', pending: 0, count: 0 };
+  function libDevice() { try { var d = localStorage.getItem('sbx_device'); if (!d) { d = 'd' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36); localStorage.setItem('sbx_device', d); } return d; } catch (e) { return 'danon' + Math.random().toString(36).slice(2, 12); } }
+  function libKey() { try { return localStorage.getItem('sbx_lib_key') || ''; } catch (e) { return ''; } }
+  window.simLibrarySetKey = function (k) { try { if (k) localStorage.setItem('sbx_lib_key', String(k)); else localStorage.removeItem('sbx_lib_key'); } catch (e) { /* ok */ } };
+  function libTell() { try { window.dispatchEvent(new CustomEvent('sim-library', { detail: LIB })); } catch (e) { /* ok */ } }
+  function libOutbox(v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('sbx_lib_outbox') || '[]'); localStorage.setItem('sbx_lib_outbox', JSON.stringify(v.slice(-500))); } catch (e) { /* ok */ } return []; }
+  /* the shared library over http (this site's /api/library) */
+  function makeHttpLibrary(url) {
+    var tfetch = function (u, o, ms) { var ac = new AbortController(); var t = setTimeout(function () { ac.abort(); }, ms || 15000); return fetch(u, Object.assign({ signal: ac.signal }, o || {})).finally(function () { clearTimeout(t); }); };
+    return { via: 'site',
+      read: async function (col) { var r = await tfetch(url + '?col=' + encodeURIComponent(col)); var j = await r.json().catch(function () { return null; }); if (!r.ok || !j || !j.ok) { LIB.state = r.status === 503 ? 'no-store' : 'offline'; LIB.err = (j && j.error) || ('HTTP ' + r.status); LIB.writes = (j && j.writes) || LIB.writes; return null; }
+        LIB.state = 'on'; LIB.writes = j.writes; var ids = (j.ids || []).slice(), out = {}; while (ids.length) { var batch = ids.splice(0, 60); var r2 = await tfetch(url + '?col=' + encodeURIComponent(col) + '&ids=' + batch.map(encodeURIComponent).join(','), null, 30000); var j2 = await r2.json().catch(function () { return null; }); if (!r2.ok || !j2 || !j2.ok) return null; Object.assign(out, j2.docs || {}); if (j2.more && j2.more.length) ids = j2.more.concat(ids); } return out; },
+      write: async function (op, col, id, data) { var r = await tfetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: op, col: col, id: id, data: data, device: libDevice(), key: libKey() || undefined }) }, 30000); var j = await r.json().catch(function () { return {}; }); if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; e.writes = j.writes; throw e; } return j; } };
+  }
+  function makeSharedDb(local, remote) {
+    var stripMeta = function (v) { if (!v || typeof v !== 'object') return v; var o = Object.assign({}, v); delete o._by; delete o._at; delete o._savedAt; delete o._shared; return o; };
+    var flushing = false;
+    async function flush() { if (flushing || !remote) return; flushing = true; try { var box = libOutbox(); LIB.pending = box.length; var keep = []; for (var i = 0; i < box.length; i++) { var it = box[i]; try { var data = null; if (it.op === 'set') { var s = await local.collection(it.col).doc(it.id).get(); if (!s.exists) continue; data = stripMeta(s.data()); } await remote.write(it.op, it.col, it.id, data); } catch (e) { if (e && (e.status === 403 || e.status === 400 || e.status === 413)) { LIB.err = String(e.message || e); if (e.writes) LIB.writes = e.writes; continue; } /* not allowed / too big: it stays on this device only */ keep.push(it); for (var q = i + 1; q < box.length; q++) keep.push(box[q]); break; } } libOutbox(keep); LIB.pending = keep.length; libTell(); } finally { flushing = false; } }
+    function queue(op, col, id) { var box = libOutbox().filter(function (x) { return !(x.col === col && x.id === id); }); box.push({ op: op, col: col, id: id }); libOutbox(box); LIB.pending = box.length; setTimeout(flush, 50); }
+    setTimeout(flush, 4000); setInterval(flush, 60000); window.addEventListener('online', function () { flush(); });
+    return { collection: function (col) { var L = local.collection(col); if (!SHARED_COLS.test(col) || !remote) return L; return {
+        doc: function (id) { var D = L.doc(id); return { id: D.id, get: function () { return D.get(); },
+          set: async function (data, o) { var v = Object.assign({}, data, { _savedAt: Date.now() }); await D.set(v, o); if (!(col === 'sbx_worlds' && /^last_session/.test(String(id)))) queue('set', col, String(id)); },
+          update: async function (data) { await D.update(data); queue('set', col, String(id)); },
+          delete: async function () { await D.delete(); queue('delete', col, String(id)); } }; },
+        get: async function () { var ls = await L.get(); var mine = {}; (ls.docs || []).forEach(function (d) { mine[d.id] = d.data(); }); var theirs = null; try { theirs = await remote.read(col); } catch (e) { LIB.state = 'offline'; LIB.err = String((e && e.message) || e); }
+          var all = {}, k; if (theirs) for (k in theirs) all[k] = Object.assign({}, theirs[k], { _shared: true });
+          var pend = {}; libOutbox().forEach(function (x) { if (x.col === col) pend[x.id] = x.op; });
+          for (k in mine) { var a = mine[k], b = all[k]; if (pend[k] === 'delete') { delete all[k]; continue; } if (!b) { if (theirs && a && a._at && !pend[k]) { L.doc(k).delete().catch(function () {}); continue; } /* it came from the shared library, which no longer has it: removed there */ all[k] = a; continue; } if (a && (a._savedAt || 0) > (b._at || 0)) all[k] = a; }
+          if (theirs) for (k in theirs) { var m0 = mine[k]; if (!m0 || ((m0._savedAt || 0) <= (theirs[k]._at || 0) && (m0._at || 0) !== (theirs[k]._at || 0))) { try { L.doc(k).set(Object.assign({}, theirs[k])).catch(function () {}); } catch (e) { /* ok */ } } } /* kept on the device too: the library still opens offline */
+          LIB.via = remote.via; LIB.count = Object.keys(all).length; libTell(); setTimeout(flush, 0);
+          return { docs: Object.keys(all).map(function (id) { var v = all[id]; return { id: id, exists: true, data: function () { return v; } }; }), size: Object.keys(all).length, empty: !Object.keys(all).length }; } }; } };
+  }
+  /* the shared library inside the claude.ai artifact: the artifact's own shared database (everyone who opens the artifact reads it; you
+     and the people in your organization add to it) on top of the copy of the global library bundled when the artifact was published.
+     An item bigger than the database's 256 KB per document is stored in pieces. */
+  function makeArtifactLibrary(hostDbP, snapUrl) {
+    var snapP = fetch(snapUrl).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    var CH = 190000; var okSeg = function (s) { return /^[A-Za-z0-9_\-.~:@+]{1,190}$/.test(s) && s !== '.' && s !== '..'; };
+    return { via: 'artifact',
+      read: async function (col) { var snap = await snapP; var base = (snap && snap.cols && snap.cols[col]) || {}; var out = {}, k; for (k in base) out[k] = base[k];
+        var db = await hostDbP; if (db) { try { var s = await db.collection(col).get(); for (var i = 0; i < s.docs.length; i++) { var d = s.docs[i], v = d.data(); if (!v) continue; if (v._chunks) { var parts = []; for (var c = 0; c < v._chunks; c++) { var p = await db.collection(col + '__parts').doc(d.id + '~' + c).get(); parts.push(p.exists ? String(p.data().s || '') : ''); } try { v = Object.assign(JSON.parse(parts.join('')), { _at: v._at, _by: v._by }); } catch (e) { continue; } } if (v._deleted) { delete out[d.id]; continue; } out[d.id] = v; } LIB.state = 'on'; } catch (e) { LIB.state = 'offline'; LIB.err = String((e && e.message) || e); } } else LIB.state = snap ? 'bundled' : 'offline';
+        LIB.writes = db ? 'artifact' : 'none'; return out; },
+      write: async function (op, col, id, data) { var db = await hostDbP; if (!db || !okSeg(id)) { var e0 = new Error(db ? 'this id cannot be stored here' : 'the shared database is not available in this view'); e0.status = 403; throw e0; }
+        try { var ref = db.collection(col).doc(id); var old = await ref.get(); var oc = old.exists && old.data()._chunks || 0; var snap = await snapP; var inBase = !!(snap && snap.cols && snap.cols[col] && snap.cols[col][id]);
+          if (op === 'delete') { if (inBase) await ref.set({ _deleted: true, _at: Date.now() }); else await ref.delete(); /* an item of the bundled global copy is marked deleted here */ }
+          else { var s = JSON.stringify(data); if (s.length <= CH) await ref.set(Object.assign({}, data, { _at: Date.now() })); else { var n = Math.ceil(s.length / CH); for (var c = 0; c < n; c++) await db.collection(col + '__parts').doc(id + '~' + c).set({ s: s.slice(c * CH, (c + 1) * CH) }); await ref.set({ _chunks: n, _at: Date.now() }); for (var c2 = n; c2 < oc; c2++) await db.collection(col + '__parts').doc(id + '~' + c2).delete(); } }
+          if (op === 'delete') for (var c3 = 0; c3 < oc; c3++) await db.collection(col + '__parts').doc(id + '~' + c3).delete();
+          return { ok: true }; }
+        catch (e) { var er = new Error(String((e && e.message) || e)); er.status = e && (e.code === 'invalid_argument' || e.code === 'revoked') ? 403 : e && e.code === 'quota_exceeded' ? 413 : 0; throw er; } } };
+  }
   /* permanent local library store (IndexedDB) used when the page has no host database: same collection/doc API */
   var LOCALDB = null;
   function makeLocalDb() {
@@ -874,7 +932,7 @@ window.addEventListener('error',function(e){if(done||!e||!e.message||/ResizeObse
       get: function () { return open.then(function (d) { return new Promise(function (res, rej) { var t = d.transaction('docs', 'readonly'), docs = [], rq = t.objectStore('docs').openCursor(IDBKeyRange.bound(pre, pre + '\uffff')); rq.onsuccess = function () { var c = rq.result; if (c && (!lim || docs.length < lim)) { var k = String(c.key); if (k.indexOf('/', pre.length) < 0) docs.push(snapDoc(k.slice(pre.length), c.value)); c.continue(); } else res({ docs: docs, size: docs.length, empty: !docs.length, forEach: function (f) { docs.forEach(f); } }); }; rq.onerror = function () { rej(rq.error); }; }); }); } }; }
     return { collection: function (n) { return coll(String(n)); }, doc: function (p) { return docRef(String(p)); }, local: true };
   }
-  window.claude = { use: async function (name) { if (name === 'db') { try { return LOCALDB || (LOCALDB = makeLocalDb()); } catch (e) { return null; } } if (name === 'sample') return sample; if (name === 'dictation') return DICTATION || (DICTATION = makeDictation()); return null; } };
+  window.claude = { use: async function (name) { if (name === 'db') { try { return LOCALDB || (LOCALDB = makeSharedDb(makeLocalDb(), makeHttpLibrary(window.SIM_LIBRARY_URL || '/api/library'))); } catch (e) { return null; } } if (name === 'sample') return sample; if (name === 'dictation') return DICTATION || (DICTATION = makeDictation()); return null; } };
 
   // small status note: shown only while the local AI cannot be reached
   var note = null;

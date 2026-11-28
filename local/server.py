@@ -608,6 +608,26 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
 
+    def _library(self, method: str, raw):
+        """THE GLOBAL LIBRARY: the local version reads and saves the same shared library as the website (SIM_LIBRARY_URL, default the
+        public site). Without internet the game keeps saving on this computer and sends the saves when it can."""
+        base = os.environ.get("SIM_LIBRARY_URL", "https://the-amazing-simulation-play.vercel.app/api/library").rstrip("/")
+        q = urlparse(self.path).query
+        url = base + ("?" + q if q and method == "GET" else "")
+        try:
+            req = urllib.request.Request(url, data=raw if method == "POST" else None, method=method, headers={"content-type": "application/json", "user-agent": "AmazingSimulationLocal/1.0", "x-forwarded-for": self.client_address[0]})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                body = r.read()
+                code = r.status
+        except urllib.error.HTTPError as e:
+            body = e.read() or b"{}"
+            code = e.code
+        except Exception as e:
+            body = json.dumps({"ok": False, "error": "the global library cannot be reached: " + str(e)[:160]}).encode("utf-8")
+            code = 503
+        self._headers(code, "application/json", len(body))
+        self.wfile.write(body)
+
     def _json(self, code: int, obj: dict):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self._headers(code, "application/json", len(data))
@@ -615,6 +635,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = unquote(urlparse(self.path).path)
+        if path == "/api/library":  # the global library, shared with the website's players
+            return self._library("GET", None)
         if path == "/api/local-status":
             return self._json(200, {"local": True, **login_status()})
         if path in ("", "/", "/index.html"):
@@ -640,6 +662,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
+        if path == "/api/library":
+            return self._library("POST", raw)
         if path == "/api/claude":
             try:
                 body = json.loads(raw or b"{}")

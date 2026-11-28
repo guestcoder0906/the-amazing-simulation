@@ -238,16 +238,16 @@ function singPhrase(x0, sr, sp) {
     const gIn = j > 0 ? Math.min(0.06 * sr, len * 0.2) : gl;
     const from0 = j > 0 ? subs[j - 1].hz : sk > 0 ? prevLast(sp.syl[sk - 1]) : hz * Math.pow(2, -(opera ? 25 : sad ? 45 : rock ? 60 : 35) / 1200); const iv = 1200 * Math.log2(hz / from0), dir = Math.sign(iv);
     if (subInto < gIn) { const a = subInto / gIn, e = a * a * (3 - 2 * a); hz = from0 * Math.pow(hz / from0, e); }
-    else if (Math.abs(iv) > 40) { const tA = (subInto - gIn) / sr, ov = dir * Math.min(45, Math.abs(iv) * 0.18) * Math.exp(-tA / 0.055) * Math.sin(Math.min(Math.PI, (tA / 0.13) * Math.PI)); hz *= Math.pow(2, ov / 1200); } /* overshoot, then settle */
-    { const nxt = j < (subs ? subs.length - 1 : 0) ? subs[j + 1].hz : sk + 1 < K ? sp.syl[sk + 1].hz : 0; const left = (len - into) / sr; if (nxt && left < 0.07 && !(subs && j < subs.length - 1 && false)) { const ivn = 1200 * Math.log2(nxt / hz); if (Math.abs(ivn) > 60) hz *= Math.pow(2, (-Math.sign(ivn) * 14 * (1 - left / 0.07)) / 1200); } } /* preparation: a small dip the other way just before a step */
+    else if (Math.abs(iv) > 40) { const tA = (subInto - gIn) / sr, ov = dir * Math.min(28, Math.abs(iv) * 0.12) * Math.exp(-tA / 0.055) * Math.sin(Math.min(Math.PI, (tA / 0.13) * Math.PI)); hz *= Math.pow(2, ov / 1200); } /* overshoot, then settle */
+    { const nxt = j < (subs ? subs.length - 1 : 0) ? subs[j + 1].hz : sk + 1 < K ? sp.syl[sk + 1].hz : 0; const left = (len - into) / sr; if (nxt && left < 0.07 && !(subs && j < subs.length - 1 && false)) { const ivn = 1200 * Math.log2(nxt / hz); if (Math.abs(ivn) > 60) hz *= Math.pow(2, (-Math.sign(ivn) * 9 * (1 - left / 0.07)) / 1200); } } /* preparation: a small dip the other way just before a step */
     if (s.vib) { const held = Math.max(0, Math.min(1, (into / sr - 0.25) / 0.35)), tt = ts / sr; /* vibrato starts ~0.25 s into the note, full by 0.6 s */ hz *= Math.pow(2, (held * (sp.vibDepth || 20) * (1 + 0.2 * Math.sin(tt * 2.3 + sk)) * Math.sin(2 * Math.PI * (sp.vibRate || 5.2) * (1 + 0.05 * Math.sin(tt * 1.7)) * tt)) / 1200); }
     if (sad && sk === K - 1 && into > len * 0.8) hz *= Math.pow(2, (-35 * ((into / len - 0.8) / 0.2)) / 1200);
     // keep a little of the spoken melody inside each note: the natural rise and fall of the words makes it sound sung by a person
-    const of = f[Math.min(nF - 1, Math.round(A(ts) / hop))]; if (of > 0 && med > 0) hz *= Math.pow(Math.max(0.85, Math.min(1.18, of / med)), into / sr < 0.15 ? 0.2 : 0.08); /* a touch of the word's own melody at the start, then the note itself (in tune) */
+    const of = f[Math.min(nF - 1, Math.round(A(ts) / hop))]; if (of > 0 && med > 0) hz *= Math.pow(Math.max(0.94, Math.min(1.06, of / med)), into / sr < 0.15 ? 0.15 : 0.05); /* at most ~15 cents: more pulled note starts off pitch (heard as a crack) */ /* a touch of the word's own melody at the start, then the note itself (in tune) */
     hz *= Math.pow(2, drift / 1200);
     hzS = hzS ? hzS + (hz - hzS) * 0.3 : hz; return hzS; // slew limit: the sung pitch moves smoothly, never in a sudden jump (crack)
   };
-  const y = psolaOLA(x, sr, marks, L, A, (ts, pa) => { driftV += (rnd() - 0.5) * 0.9 - drift * 0.02; driftV *= 0.94; drift = Math.max(-11, Math.min(11, drift + driftV)); return targetHz(ts) / (sr / pa); }, rnd, true);
+  const y = psolaOLA(x, sr, marks, L, A, (ts, pa) => { driftV += (rnd() - 0.5) * 0.9 - drift * 0.02; driftV *= 0.94; drift = Math.max(-11, Math.min(11, drift + driftV)); return targetHz(ts) / (sr / pa); }, rnd, 'sing');
   // phrasing: each held syllable swells gently; the line releases naturally at its end
   for (let k = 0; k < K; k++) { const a0 = Math.round(segO[k]), a1 = Math.round(segO[k + 1]), len = Math.max(1, a1 - a0); for (let i = a0; i < a1; i++) { const a = (i - a0) / len; let g = 1; if (sp.syl[k].vib) { const tIn = (i - a0) / sr, hv = Math.max(0, Math.min(1, (tIn - 0.25) / 0.35)); g *= (0.9 + 0.1 * Math.min(1, a / 0.35)) * (1 + 0.06 * hv * Math.sin(2 * Math.PI * (sp.vibRate || 5.2) * (i / sr))); } if (k === K - 1 && a > 0.8) g *= 1 - ((a - 0.8) / 0.2) * 0.55; y[i] *= g; } }
   let nb = 0; const br = sad ? 0.05 : 0.03; for (let i = 0; i < L; i++) { nb = 0.96 * nb + 0.04 * (rnd() * 2 - 1); y[i] += nb * Math.abs(y[i]) * br * 2.8; }
@@ -275,7 +275,7 @@ function psolaOLA(x, sr, mk, L, A, ratioAt, rnd, human, tract) {
     if (p0 && p1) {
       const fr = m1 > m0 ? Math.max(0, Math.min(1, (ta - m0) / (m1 - m0))) : 0, pa = p0 + (p1 - p0) * fr;
       const ratio = Math.max(0.5, Math.min(2.2, ratioAt(ts, pa) || 1));
-      step = (pa / ratio) * (human ? 1 + (rnd() - 0.5) * 0.01 : 1); const half = Math.max(8, Math.round(pa / tract)), w0 = Math.min(1, step / half) * (human ? 1 + (rnd() - 0.5) * 0.04 : 1), d0 = Math.round(ts);
+      const sing = human === 'sing'; step = (pa / ratio) * (human ? 1 + (rnd() - 0.5) * (sing ? 0.004 : 0.01) : 1); const half = Math.max(8, Math.round(pa / tract), sing ? Math.round(step * 0.95) : 0), w0 = Math.min(1, step / half) * (human ? 1 + (rnd() - 0.5) * (sing ? 0.02 : 0.04) : 1), d0 = Math.round(ts); /* singing: lowered notes get grains as wide as their spacing (no gaps between grains - the rough, cracking buzz of a lowered voice), and steadier timing / level (held notes sound smooth, not shaky) */
       for (let k = -half; k <= half; k++) { const di = d0 + k; if (di < 0 || di >= y.length) continue; y[di] += (rd(m0 + k * tract) * (1 - fr) + rd(m1 + k * tract) * fr) * w0 * (0.5 + 0.5 * Math.cos((Math.PI * k) / half)); }
     } else { const half = Math.round(sr * 0.005); step = half; for (let k = -half; k <= half; k++) { const si = Math.round(ta) + k, di = Math.round(ts) + k; if (si < 0 || si >= N || di < 0 || di >= y.length) continue; y[di] += x[si] * (0.5 + 0.5 * Math.cos((Math.PI * k) / half)); } }
     ts += Math.max(8, step);

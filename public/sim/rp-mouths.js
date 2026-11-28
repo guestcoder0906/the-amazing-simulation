@@ -717,11 +717,24 @@ function jawInside(c) { const T = c._tongue; if (!T) return; const q = c.bones[T
    half way, the upper lip stays with the head), the cut edge is lined dark, the inside of the head behind the mouth is lined dark, and EVERY
    LIP SHAPE is a sculpted blend shape (Wide, Round, Forward, Press, Under, UpperUp, Smile, Frown, the JawFix corrective) eased in with the
    reference timing (attack 60 ms, release 90 ms) and driven by the same viseme table (VIS) and the same apply() / pose() as Rozy. */
+/* FIT CHECK (what riggers check by eye, done automatically - the reference plan's rule): every tooth and the tongue sit at least ~1.5 mm
+   (scaled to the mouth) BEHIND the skin in front of them. A ray is cast back from in front of each sampled vertex; the first skin it
+   meets is the face in front. A piece that pokes out (or sits too close behind the lips) is moved straight back by what is missing.
+   Rays that find no skin close by (looking in through the mouth slit) are ignored, so a visible piece is never pushed by mistake */
+function fitCheck(c, S) { const M = c._mouth3d; const hexOf = (x) => String(x || '').replace('#', '').toLowerCase(); const want = new Set([S && S.teeth ? hexOf(S.teeth) : '', S && S.tongue ? hexOf(S.tongue) : ''].filter(Boolean)); /* teeth and tongue only: the dark inside must meet the lips to close the view */ if (!M || !M.parts || !M.meshesRef || !M.meshesRef.length || !M.fL) return 0; const skin = M.meshesRef.filter((m) => m && m.isMesh); if (!skin.length) return 0;
+  skin[0].updateMatrixWorld(true); const sc = skin[0].matrixWorld.getMaxScaleOnAxis() || 1; const F = new THREE.Vector3().copy(M.fL).transformDirection(skin[0].matrixWorld).normalize();
+  const gap = Math.max(0.0015, M.mw * 0.04) * sc, reach = M.mw * 3 * sc; const rc = new THREE.Raycaster(); const v = new THREE.Vector3(); let moved = 0;
+  for (const pm of M.parts) { if (!pm || !pm.isMesh || pm === M.liner || pm.userData.always || !pm.parent || !(pm.material && pm.material.color && want.has(pm.material.color.getHexString()))) continue; /* the dark fill IS the mouth bag: it meets the skin by design */
+    const PA = pm.geometry && pm.geometry.attributes && pm.geometry.attributes.position; if (!PA) continue; pm.updateMatrixWorld(true); const st = Math.max(1, Math.floor(PA.count / 120)); let worst = 0;
+    for (let i = 0; i < PA.count; i += st) { v.fromBufferAttribute(PA, i).applyMatrix4(pm.matrixWorld); rc.set(v.clone().addScaledVector(F, reach), F.clone().negate()); rc.far = reach + gap * 4; let hits = []; try { hits = rc.intersectObjects(skin, false); } catch (e) { hits = []; } if (!hits.length) continue; const ahead = reach - hits[0].distance; if (gap - ahead > worst) worst = gap - ahead; }
+    if (worst > 0) { const back = Math.min(worst, M.mw * 0.5 * sc); const dl = F.clone().multiplyScalar(-back).applyQuaternion(pm.parent.getWorldQuaternion(new THREE.Quaternion()).invert()).divide(pm.parent.getWorldScale(new THREE.Vector3())); pm.position.add(dl); if (pm.userData.p0) pm.userData.p0.add(dl); pm.updateMatrixWorld(true); moved++; } }
+  if (moved) console.info('[mouth3d] fit check', c.id, ': moved', moved, 'teeth / tongue piece(s) back behind the skin'); return moved; }
 function production(c, o = {}) { const M = c._mouth3d; if (!M || M.prod || M.overlay || M.rp) return false; if (o.style === 'jaw' || o.style === 'beak') return false;
   const col = (v, d) => (typeof v === 'string' && /^#?[0-9a-f]{6}$/i.test(v) ? (v[0] === '#' ? v : '#' + v) : d);
   const S = { x: M.P.x, y: M.P.y, w: M.mw, teeth: o.teeth === false ? false : col(o.teeth, '#f6f1e6'), tongue: col(o.tongue, '#c9475c'), dark: col(o.dark, '#2a0a0c'), cat: !!o.cat, jaw: +o.jaw_max > 0 ? +o.jaw_max : 20, deep: +o.deep > 0 ? +o.deep : 1 };
   try { darkRim(c, S); } catch (e) { console.warn('[mouth3d] dark rim', c.id, e); } const nm = addShapes(c, S); M.spec = S; M.prod = true;
   { const hx = String(S.tongue).replace('#', '').toLowerCase(); M.tongue = M.parts.find((pm) => pm.material && pm.material.color && pm.material.color.getHexString() === hx) || M.parts.find((pm) => /tongue/i.test(pm.name || '')) || null; if (M.tongue) { M.tongue.userData.p0 = M.tongue.position.clone(); tuckTongue(M, M.tongue); } }
+  try { fitCheck(c, S); } catch (e) { console.warn('[mouth3d] fit check', c.id, e); }
   try { liner(c); } catch (e) { /* ok */ } for (const ob of [...(M.parts || []), ...(M.liner ? [M.liner] : [])]) if (ob && ob.userData) ob.userData.noAO = true;
   pose(c, 1); console.log('[mouth3d]', c.id, '· reference-built mouth · blend shapes on', nm, 'mesh(es) · tongue', !!M.tongue); return true; }
 function addGen(c, o = {}) { const r = addMouth3D(c, o); try { if (c._mouth3d && production(c, o)) return r + ' · built like the reference cast (cut lip line, jaw hinge, blend-shape lips)'; } catch (e) { console.warn('[mouth3d] reference shapes failed, keeping the bone mouth', c.id, e); } return r; }

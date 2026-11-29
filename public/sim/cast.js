@@ -1238,8 +1238,14 @@ RPC.drawEye = function (pen, E, s, sp, skin, ink = '#120d18') {
     }
     return d;
   }
-  function makeField(C, BAND) {
+  /* PARTS THAT ARE NOT JOINED NEVER FUSE (how a character artist keeps a mesh clean): a part joins only its own parent (the shoulder
+     the torso, the upper arm the shoulder) and only at that joint. Where two parts that are NOT parent and child and share no bone (an
+     arm and the torso, a hand and a hip, the chin and the chest) touch or overlap, the surface is parted along the line between them
+     with a gap of a couple of voxels, so the mesh stays two pieces there: the skin never webs, the heat weights cannot bleed across, and
+     moving one never drags the other. Where they overlap, each is cut back to the line halfway between them, so the two sit snugly side by side. gap = 0 turns it off. */
+  function makeField(C, BAND, GAP = 0) {
     const np = C.parts.length; const D = new Float64Array(np);
+    const REL = new Uint8Array(np * np); if (GAP > 0) for (const a of C.parts) for (const b of C.parts) { if (a === b) { REL[a.i * np + b.i] = 1; continue; } const bb = new Set(b.bones || []); if (a.par === b || b.par === a || (a.bones || []).some((x) => bb.has(x))) REL[a.i * np + b.i] = 1; }
     function eval_(x, y, z, wantParts) {
       for (const pt of C.parts) { const bd = boxDist(pt.box, x, y, z); D[pt.i] = bd > BAND ? bd + BAND * 0.25 : partSD(pt, x, y, z, Math.max(bd, 0) + BAND); }
       // every part blends ONLY with its own parent, and only near their joint; unrelated parts never blend
@@ -1249,6 +1255,8 @@ RPC.drawEye = function (pen, E, s, sp, skin, ink = '#120d18') {
         if (pt.par && j) { const r = Math.hypot(x - j.c[0], y - j.c[1], z - j.c[2]) / j.r; const k = r >= 1 ? 0 : j.k * (1 - r * r) * (1 - r * r); if (k > 1e-6) di = smin(D[pt.par.i], di, k); }
         if (di < d) d = di;
       }
+      if (GAP > 0 && np > 1) { let a = -1, b = -1, da = Infinity, db = Infinity; for (let i = 0; i < np; i++) { const v = D[i]; if (v < da) { db = da; b = a; da = v; a = i; } else if (v < db) { db = v; b = i; } }
+        if (b >= 0 && db < GAP * 2 && !REL[a * np + b]) { const gv = GAP - (db - da); if (gv > d) d = gv; } }
       for (const c of C.carves) {
         if (boxDist(c.p.box, x, y, z) > c.k + 0.004) continue;
         if (c.partSet) { let best = -1, bd = Infinity; for (let i = 0; i < np; i++) if (D[i] < bd) { bd = D[i]; best = i; } if (!c.partSet.has(best)) continue; }
@@ -1441,13 +1449,13 @@ RPC.drawEye = function (pen, E, s, sp, skin, ink = '#120d18') {
     const TP = tposeSetup(ch, spec); spec = TP.spec;
     const t0 = performance.now(); let h = opt.voxel || spec.voxel || 0.0024; const C = compile(spec); const log = [];
     const kmax = Math.max(0.01, ...C.parts.map((p) => (p.join ? p.join.k : 0))); let BAND = Math.max(6 * h, kmax * 1.5);
-    let field = makeField(C, BAND); const F = (x, y, z) => field.f(x, y, z);
+    const GAP = ch._aiMade && !spec.fuseAll ? 2.2 : 0; /* AI-made characters (the shipped cast keeps its hand-tuned sculpts) */ let field = makeField(C, BAND, GAP * h); const F = (x, y, z) => field.f(x, y, z);
     let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity]; for (const p of C.parts) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], p.box[0][k]); mx[k] = Math.max(mx[k], p.box[1][k]); }
     if (![...mn, ...mx].every(Number.isFinite)) throw new Error('sculpt has no valid parts (empty, NaN or infinite primitive sizes / positions)');
     if (!(h > 0) || !Number.isFinite(h)) h = 0.0024;
     { /* memory guard: a big character at a fine voxel size made a grid of hundreds of millions of cells and crashed the tab. Coarsen the voxel so the grid stays within budget */
       const ext = [0, 1, 2].map((k) => mx[k] - mn[k] + 8 * h + 0.008); if (Math.max(...ext) > 40) throw new Error('sculpt is ' + Math.max(...ext).toFixed(1) + ' m across: a primitive has a huge size or position (check units: metres)');
-      const BUDGET = 1.2e8; /* the grid is sparse (only blocks near the surface are filled), so only an absurd size needs coarsening */ const cells = (ext[0] / h) * (ext[1] / h) * (ext[2] / h); if (cells > BUDGET) { const h2 = h * Math.cbrt(cells / BUDGET); log.push('voxel ' + h.toFixed(4) + '→' + h2.toFixed(4) + ' (size guard)'); h = h2; if (6 * h > BAND) { BAND = 6 * h; field = makeField(C, BAND); } } }
+      const BUDGET = 1.2e8; /* the grid is sparse (only blocks near the surface are filled), so only an absurd size needs coarsening */ const cells = (ext[0] / h) * (ext[1] / h) * (ext[2] / h); if (cells > BUDGET) { const h2 = h * Math.cbrt(cells / BUDGET); log.push('voxel ' + h.toFixed(4) + '→' + h2.toFixed(4) + ' (size guard)'); h = h2; BAND = Math.max(BAND, 6 * h); field = makeField(C, BAND, GAP * h); } }
     mn = mn.map((v) => v - 4 * h - 0.004); mx = mx.map((v) => v + 4 * h + 0.004);
     let { V, F: Fc } = polygonize(F, [mn, mx], h); log.push('nets ' + Math.round(performance.now() - t0));
     Fc = dropIslands(V, Fc, 40);
@@ -1604,7 +1612,14 @@ RPC.drawEye = function (pen, E, s, sp, skin, ink = '#120d18') {
                 const f = 1 - ss(b0, b1, seamDist(v, b)); if (f < 1) { SWw[v * 4 + k] = w * f; ch1 = true; } sm += SWw[v * 4 + k]; }
               if (!ch1) continue; nFix++;
               if (sm > 1e-6) for (let k = 0; k < 4; k++) SWw[v * 4 + k] /= sm; else { SIw[v * 4] = partBones[p][0]; SWw[v * 4] = 1; for (let k = 1; k < 4; k++) { SIw[v * 4 + k] = 0; SWw[v * 4 + k] = 0; } } }
-            if (nFix) log.push('head kept whole ' + nFix); } }
+            if (nFix) log.push('head kept whole ' + nFix);
+            /* A HEAD SCULPTED TOGETHER WITH ITS NECK (one part on both the neck and the head bones): the heat weights shade the neck bone's
+               share far up into the jaw, cheeks and the back of the skull, and the look-at turns the neck and the head by different amounts -
+               so the face sheared and twisted as the head turned. As riggers weight a head: the skin the head bones already move most (its
+               share past half) becomes all head, fading in so the neck still carries the whole bend between the head and the body. */
+            let nNeck = 0; for (let v = 0; v < nP; v++) { const p = vl[v]; if (p >= nPt || !skull[p] || headPart[p]) continue; let wh = 0; for (let k = 0; k < 4; k++) if (SWw[v * 4 + k] > 0 && inSub(SIw[v * 4 + k])) wh += SWw[v * 4 + k]; if (wh < 0.5 || wh >= 0.999) continue;
+              const g = ss(0.5, 0.8, wh); let sm = 0; for (let k = 0; k < 4; k++) { if (SWw[v * 4 + k] > 0 && !inSub(SIw[v * 4 + k])) SWw[v * 4 + k] *= 1 - g; sm += SWw[v * 4 + k]; } if (sm > 1e-6) for (let k = 0; k < 4; k++) SWw[v * 4 + k] /= sm; nNeck++; }
+            if (nNeck) log.push('head off the neck ' + nNeck); } }
       } catch (e) { console.warn('[sculpt] head weights', e); } }
       /* HARD PIECES: a part the design marks rigid: true (a phone's body, a helmet, a visor, a casing, armour, a hat, a shell) is not soft skin:
          every bit of it follows its own (first) bone exactly, so it turns and moves as one solid piece and never bends, squashes or tears at
@@ -3934,7 +3949,12 @@ function limbTests(ch) {
   for (const c of ch.ik) {
     const I = RPC.chainInfo(ch, c); const own = new Set([I.iu, I.il, I.ie]);
     const par = ch.bones[I.iu].parent; const gpar = par >= 0 ? ch.bones[par].parent : -1;
-    const obst = caps.filter((k) => isBodyCap(k) && !own.has(k.bone) && k.bone !== par && !(c.kind === 'leg' && ch.bones[k.bone].name === 'Hips') && !(ch.bones[par]?.region !== 'Body' && k.bone === gpar));
+    /* an ARM collides with the whole body, its parent's and grandparent's capsules included: an arm hangs from the chest (or from a
+       shoulder bone on the chest), so leaving those out left the torso itself with no collision at all and a jump's arm swing went
+       straight through it. Each pair's allowance is the rest clearance, so an arm that touches the body at rest is still allowed there.
+       (A leg still skips its own hip bone, which it grows out of.) */
+    const arm = c.kind !== 'leg' && ch.id !== 'ollo'; /* (Ollo hovers with his own tuned arm poses, and Caine copies them) */
+    const obst = caps.filter((k) => isBodyCap(k) && !own.has(k.bone) && (arm || (k.bone !== par && ch.bones[k.bone].name !== 'Hips' && !(ch.bones[par]?.region !== 'Body' && k.bone === gpar))));
     if (c.kind === 'leg') { const other = ch.ik.find((o) => o.kind === 'leg' && o !== c); if (other) { const J = RPC.chainInfo(ch, other); for (const bi of [J.il, J.ie]) if (byBone[bi]) obst.push(byBone[bi]); } }
     const probes = [];
     for (const [bi, ends] of [[I.iu, ['b']], [I.il, ['a', 'b']], [I.ie, ['a', 'b']]]) { const cp = byBone[bi]; if (!cp) continue; for (const e of ends) probes.push({ bone: bi, off: cp[e], r: cp.r }); }

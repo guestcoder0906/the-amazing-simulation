@@ -1781,7 +1781,8 @@ RPC.drawEye = function (pen, E, s, sp, skin, ink = '#120d18') {
     const base = MATS[spec.surface] || MATS.plush;
     const mat = { key: 'organic', name: spec.name, color: '#ffffff', vertexColors: true, organic: spec.surface, sculpted: true, ...base, ...(spec.mat || {}) };
     ch.mats.organic = mat; meshes.unshift({ ...mesh, name: spec.name, mat });
-    (ch._extraMeshes || []).forEach((x, k) => { const look = x.surface ? (MATS[x.surface] || {}) : { ...base, ...(spec.mat || {}) }; const pm = { key: 'piece' + k, name: (spec.name || 'Body') + '_' + x.name, color: '#ffffff', vertexColors: true, sculpted: true, ...look, ...(x.mat || {}) };
+    if (spec.texture && typeof spec.texture === 'object') { mat.texture = spec.texture; mat.tile = spec.tile || 0.05; } /* the body's own texture */
+    (ch._extraMeshes || []).forEach((x, k) => { const q = (spec.parts || []).find((p) => p && p.id === x.name) || {}; const surf = typeof q.surface === 'string' ? q.surface : x.surface; const look = surf ? (MATS[surf] || {}) : { ...base, ...(spec.mat || {}) }; const tx = q.texture && typeof q.texture === 'object' ? q.texture : x.texture; const pm = { key: 'piece' + k, name: (spec.name || 'Body') + '_' + x.name, color: '#ffffff', vertexColors: true, sculpted: true, ...look, ...(q.mat && typeof q.mat === 'object' ? q.mat : x.mat || {}), ...(tx ? { texture: tx, tile: spec.tile || 0.05 } : {}) };
       ch.mats['piece' + k] = pm; meshes.push({ ...x.mesh, N: x.mesh.N || normalsOf(x.mesh.P, x.mesh.I), name: pm.name, mat: pm, piece: x.rigid ? 'rigid' : 'soft' }); }); /* separate pieces: own mesh, own material, same skeleton */
     ch.meshes = meshes; ch.organic = { name: spec.name, verts: mesh.P.length / 3, sculpted: true };
     return ch;
@@ -3750,7 +3751,7 @@ function softenRoot(ch, spec, mesh, ids) { try { const set = new Set(ids); const
    it unless that part is a piece of its own. */
 function declaredPieces(spec, skip) { const out = []; const isP = (q) => q && (q.piece === true || q.piece === 'rigid' || q.piece === 'soft');
   for (const q of spec.parts) { if (!isP(q) || skip.has(q.id)) continue; const ids = new Set([q.id]); let grew = true; while (grew) { grew = false; for (const r of spec.parts) if (r && !ids.has(r.id) && ids.has(r.parent) && !isP(r) && !skip.has(r.id)) { ids.add(r.id); grew = true; } }
-    out.push({ root: q, ids: [...ids], rigid: q.piece === 'rigid' || (q.piece === true && q.rigid === true), surface: typeof q.surface === 'string' ? q.surface : null, mat: q.mat && typeof q.mat === 'object' ? q.mat : null, name: String(q.id) }); }
+    out.push({ root: q, ids: [...ids], rigid: q.piece === 'rigid' || (q.piece === true && q.rigid === true), surface: typeof q.surface === 'string' ? q.surface : null, mat: q.mat && typeof q.mat === 'object' ? q.mat : null, texture: q.texture && typeof q.texture === 'object' ? q.texture : null, name: String(q.id) }); }
   return out.slice(0, 16); }
 function aiSculpt(ch, spec, so) { const build = (sp, o) => RPC.sculpt.build(ch, sp, o || so); const hs = hingeSplit(ch, spec); const hingeIds = hs ? hs.ids : [];
   const decl = declaredPieces(spec, new Set(hingeIds)); const declIds = decl.flatMap((d) => d.ids); const away = [...hingeIds, ...declIds];
@@ -3776,7 +3777,7 @@ RPC.build = (id) => {
         const so = RPC.SCULPT_LIVE ? (ch._aiMade ? { voxel: Math.max(spec.voxel || 0.0024, 0.0034), targetTris: Math.min(spec.targetTris || 36000, 36000) } : {}) : { voxel: Math.max(spec.voxel, 0.0042), targetTris: Math.min(spec.targetTris, 26000) }; let done = false; /* AI-made characters: separate hinged jaws and, where they would fuse, separate arms (the shipped cast keeps its own skin exactly) */
         if (ch._aiMade) { try { const out = aiSculpt(ch, spec, so); mesh = out.mesh; ch.sculptStats = out.stats; ch._extraMeshes = out.extra && out.extra.length ? out.extra : null; done = true; } catch (e) { console.warn('[sculpt] separate pieces failed, using one skin', id, e); } }
         if (!done) { const r = RPC.sculpt.build(ch, spec, so); mesh = r.mesh; ch.sculptStats = r.stats; }
-        if (ck) { try { RPC._meshC = RPC._meshC || new Map(); RPC._meshC.set(ck, { mesh: cloneMeshData(mesh), stats: ch.sculptStats, hinge: ch.hingeParts ? ch.hingeParts.slice() : null, sep: ch.separatePieces ? ch.separatePieces.map((g) => g.slice()) : null, extra: ch._extraMeshes ? ch._extraMeshes.map((x) => ({ ...x, mesh: cloneMeshData(x.mesh) })) : null }); while (RPC._meshC.size > 6) RPC._meshC.delete(RPC._meshC.keys().next().value); try { if (RPC.sculptCacheSave) RPC.sculptCacheSave(ck, RPC._meshC.get(ck)); } catch (e2) { /* storage off */ } } catch (e) { /* ok */ } } }
+        if (ck) { try { RPC._meshC = RPC._meshC || new Map(); RPC._meshC.set(ck, { mesh: cloneMeshData(mesh), stats: ch.sculptStats, hinge: ch.hingeParts ? ch.hingeParts.slice() : null, sep: ch.separatePieces ? ch.separatePieces.map((g) => g.slice()) : null, extra: ch._extraMeshes ? ch._extraMeshes.map((x) => ({ name: x.name, rigid: x.rigid, parts: x.parts, mesh: cloneMeshData(x.mesh) })) : null }); /* (looks are re-read from the design: a drawn texture is code, never stored) */ while (RPC._meshC.size > 6) RPC._meshC.delete(RPC._meshC.keys().next().value); try { if (RPC.sculptCacheSave) RPC.sculptCacheSave(ck, RPC._meshC.get(ck)); } catch (e2) { /* storage off */ } } catch (e) { /* ok */ } } }
       RPC.sculpt.apply(ch, spec, mesh); ch.sculptSpec = spec;
       // the pose the limbs were sculpted and weight-painted in (arms/flippers/wings out, legs apart), listed right after the rest pose
       if (spec.tpose && spec.tpose.length && ch.poses) { const P = {}; const tp = { rot: Object.fromEntries(spec.tpose.map((g) => [g.bones[0], [0, 0, g.angle]])) };
@@ -9466,6 +9467,19 @@ function castMain() {
   function refreshTex(t) { if (t.isDataTexture) { t.image.data.set(bleedPixels(TEX_SRC.get(t))); } t.needsUpdate = true; }
 
   // ---------- character runtime ----------
+  /* TEXTURES AND IMAGES ON A SCULPTED SURFACE: a piece (or the whole body) can carry its own texture - a tile drawn by the builder's own
+     canvas code (stripes, plaid, wood grain, scales, rivets, circuitry, fabric weave, camo, a logo...) or an image (a data: URL). The sculpt
+     maps every part's surface around its own axis at real size (one texture unit ~ the design's tile size), so the tile wraps round each part
+     and repeats evenly; size sets how many metres one tile covers. The same picture can also raise the surface a little (bump: 0..1). The part's
+     colour tints it: white shows the texture's own colours. A broken draw never breaks the character: it just keeps its plain colour. */
+  const TEX_CACHE = new WeakMap();
+  function pieceTexture(t, tile) { if (!t || typeof t !== 'object') return null; const hit = TEX_CACHE.get(t); if (hit) return hit;
+    const sz = Math.max(64, Math.min(1024, Math.pow(2, Math.round(Math.log2(+t.res || 512))))); let tex = null;
+    if (typeof t.draw === 'function') { const cv = document.createElement('canvas'); cv.width = cv.height = sz; const g = cv.getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(0, 0, sz, sz); t.draw(g, sz); tex = new THREE.CanvasTexture(cv); }
+    else if (typeof t.image === 'string' && /^(data:image\/|blob:|\.?\/)/.test(t.image)) tex = new THREE.TextureLoader().load(t.image);
+    if (!tex) return null; tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.anisotropy = 8;
+    const rep = +t.size > 0 && tile > 0 ? tile / +t.size : 1; const rr = Array.isArray(t.repeat) ? t.repeat : null; tex.repeat.set(rr && +rr[0] > 0 ? +rr[0] : rep, rr && +rr[1] > 0 ? +rr[1] : rep);
+    TEX_CACHE.set(t, tex); return tex; }
   class Cast {
     constructor(id) {
       const ch = this.ch = RPC.build(id); this.id = id; this.name = ch.name;
@@ -9509,6 +9523,7 @@ function castMain() {
     layer(key) { return this.ch.layers.find((l) => l.key === key); }
     makeMat(def) {
       const m = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(def.color), roughness: def.rough ?? 0.8, metalness: def.metal ?? 0 });
+      if (def.texture) { try { const tx = pieceTexture(def.texture, def.tile || 0.05); if (tx) { m.map = tx; if (+def.texture.bump > 0) { m.bumpMap = tx; m.bumpScale = Math.min(1, +def.texture.bump) * 2; } } } catch (e) { console.warn('[texture] the drawn texture failed, keeping the plain colour', def.name, e); } }
       if (def.sheen) { m.sheen = def.sheen; m.sheenColor = new THREE.Color(def.sheenColor || '#ffffff'); m.sheenRoughness = def.sheenRough ?? 0.5; }
       if (def.clearcoat) { m.clearcoat = def.clearcoat; m.clearcoatRoughness = def.ccRough ?? 0.1; }
       if (def.emissive) { m.emissive = new THREE.Color(def.emissive); m.emissiveIntensity = def.emissiveI ?? 0.3; }

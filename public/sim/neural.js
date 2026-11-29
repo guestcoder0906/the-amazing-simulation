@@ -11,10 +11,19 @@
   /* A STUCK WORKER IS RESTARTED: a line that never finishes kept the worker busy for good - every later line queued behind it, waited
      90 s and fell back, so after a while the natural voices were gone for the rest of the visit. Now the worker is replaced (the model
      comes from the browser's cache, a few seconds) and the voices carry on */
-  function restart(why) { if (!GO || restarts >= 6) return; restarts++; console.info('[neural voice] the voice worker got stuck (' + why + '): restarting it');
+  /* NEVER BROKEN FOR THE REST OF THE VISIT: once the natural voices had worked, every way the worker could die or wedge (a crash in
+     the model's WebAssembly, a reload that failed once, the start-up speed test re-run while a character was being sculpted, the
+     restart limit) set the voices to 'failed' for good, and every later line used the fallback voice. Now, after the first success:
+     a crash or a failed reload is retried (backing off 2 s, 4 s ... up to 60 s), the speed test only counts on the very first start,
+     two lines failing in a row restart the worker, and the worker is recycled while quiet every 150 lines or 20 minutes (its
+     WebAssembly memory only ever grows, which is what made it slow down and fail after a while). */
+  var everReady = false, lineErrs = 0, lines = 0, bornAt = 0, retryT = 0, backoff = 2000;
+  function later(why) { if (retryT) return; var d = backoff; backoff = Math.min(60000, backoff * 2); retryT = setTimeout(function () { retryT = 0; restarts = Math.max(0, restarts - 1); restart(why + ', retried'); }, d); }
+  function restart(why) { if (!GO) return; if (restarts >= 6) { state = 'loading'; emit(); later(why); return; } restarts++; console.info('[neural voice] the voice worker got stuck (' + why + '): restarting it');
     var old = worker; worker = null; try { if (old) old.terminate(); } catch (e) { /* ok */ } pending.forEach(function (p) { try { p.rej(new Error('neural voice restarting')); } catch (e) { /* ok */ } }); pending.clear();
     state = 'loading'; emit(); try { GO(device); } catch (e) { state = 'failed'; lastErr = String(e && e.message || e); emit(); } }
   setInterval(function () { if (restarts > 0) restarts = Math.max(0, restarts - 1); }, 600000); /* restarts allowed again over time */
+  setInterval(function () { if (state === 'ready' && worker && !pending.size && (lines >= 150 || performance.now() - bornAt > 1200000) && performance.now() - busyUntil > 8000) { restarts = Math.max(0, restarts - 1); restart('recycled after ' + lines + ' lines (fresh memory)'); } }, 5000);
 
   // ---------------------------------------------------------------- device support
   function supported() {
@@ -48,16 +57,17 @@
       worker.onmessage = function (ev) {
         var m = ev.data || {};
         if (m.type === 'progress') { progress[m.file] = { loaded: m.loaded, total: m.total }; emit(); }
-        else if (m.type === 'ready') { /* the speed test runs while the page is still busy loading (world, Caine's model), so a slow result is NOT a reason to give up the natural voice for the whole visit: only a device that is hopelessly slow (over 4x real time) falls back */ if (m.rtf && m.rtf > 12) { /* only a device that truly cannot run the model (12x slower than speech) falls back. The start-up speed test runs while the page is at its busiest (world, characters, mouths and rig checks all loading), so a slow reading there is the page, not the device: it used to switch the natural voices off for the whole visit */ state = 'failed'; lastErr = 'device too slow for natural voices (x' + m.rtf.toFixed(2) + ' real time)'; console.info('[neural voice] ' + lastErr + '; using fallback voices'); try { worker.terminate(); } catch (e) { /* ok */ } } else { if (m.rtf > 1.3) console.info('[neural voice] slow start (x' + m.rtf.toFixed(2) + ' real time, the page was busy): keeping the natural voices'); state = 'ready'; } emit(); }
+        else if (m.type === 'ready') { lineErrs = 0; lines = 0; bornAt = performance.now(); backoff = 2000; if (everReady) { state = 'ready'; emit(); return; } everReady = true; /* the speed test runs while the page is still busy loading (world, Caine's model), so a slow result is NOT a reason to give up the natural voice for the whole visit: only a device that is hopelessly slow (over 4x real time) falls back */ if (m.rtf && m.rtf > 12) { /* only a device that truly cannot run the model (12x slower than speech) falls back. The start-up speed test runs while the page is at its busiest (world, characters, mouths and rig checks all loading), so a slow reading there is the page, not the device: it used to switch the natural voices off for the whole visit */ state = 'failed'; lastErr = 'device too slow for natural voices (x' + m.rtf.toFixed(2) + ' real time)'; console.info('[neural voice] ' + lastErr + '; using fallback voices'); try { worker.terminate(); } catch (e) { /* ok */ } } else { if (m.rtf > 1.3) console.info('[neural voice] slow start (x' + m.rtf.toFixed(2) + ' real time, the page was busy): keeping the natural voices'); state = 'ready'; } emit(); }
         else if (m.type === 'start') { var ps = pending.get(m.id); if (ps && ps.arm) ps.arm(); }
         else if (m.type === 'log') { console.info('[neural voice]', m.text); }
-        else if (m.type === 'audio') { var p = pending.get(m.id); if (p) { pending.delete(m.id); var secs = m.pcm.length / (m.sr || 24000), took = (performance.now() - Math.max(p.t, busyUntil)) / 1000; slow = secs > 0.4 && took > secs * 2.2 ? slow + 1 : Math.max(0, slow - 1); if (slow >= 3) { slow = 0; console.info('[neural voice] a few lines were slow (the page was busy): keeping the natural voices'); } /* never switched off for the visit because of a busy moment */ p.res({ pcm: m.pcm, sr: m.sr, f0: m.f0 || 0, outF0: m.outF0 || 0, starts: m.starts || null, failed: !!m.failed }); } busyUntil = performance.now(); }
+        else if (m.type === 'audio') { lineErrs = 0; lines++; var p = pending.get(m.id); if (p) { pending.delete(m.id); var secs = m.pcm.length / (m.sr || 24000), took = (performance.now() - Math.max(p.t, busyUntil)) / 1000; slow = secs > 0.4 && took > secs * 2.2 ? slow + 1 : Math.max(0, slow - 1); if (slow >= 3) { slow = 0; console.info('[neural voice] a few lines were slow (the page was busy): keeping the natural voices'); } /* never switched off for the visit because of a busy moment */ p.res({ pcm: m.pcm, sr: m.sr, f0: m.f0 || 0, outF0: m.outF0 || 0, starts: m.starts || null, failed: !!m.failed }); } busyUntil = performance.now(); }
         else if (m.type === 'error') {
-          if (m.id === -1) { state = 'failed'; lastErr = m.text; console.warn('[neural voice] could not load, using fallback voices:', m.text); emit(); pending.forEach(function (p) { p.rej(new Error(m.text)); }); pending.clear(); }
-          else { var q = pending.get(m.id); if (q) { pending.delete(m.id); q.rej(new Error(m.text)); } }
+          if (m.id === -1 && everReady) { console.warn('[neural voice] reload failed, trying again soon:', m.text); pending.forEach(function (p) { p.rej(new Error(m.text)); }); pending.clear(); try { worker.terminate(); } catch (e) { /* ok */ } worker = null; state = 'loading'; emit(); later('reload failed'); }
+          else if (m.id === -1) { state = 'failed'; lastErr = m.text; console.warn('[neural voice] could not load, using fallback voices:', m.text); emit(); pending.forEach(function (p) { p.rej(new Error(m.text)); }); pending.clear(); }
+          else { var q = pending.get(m.id); if (q) { pending.delete(m.id); q.rej(new Error(m.text)); } if (++lineErrs >= 2) { lineErrs = 0; restart('two lines failed in a row: ' + String(m.text).slice(0, 80)); } }
         }
       };
-      worker.onerror = function (e) { state = 'failed'; lastErr = String(e && e.message || 'worker error'); emit(); pending.forEach(function (p) { p.rej(new Error(lastErr)); }); pending.clear(); };
+      worker.onerror = function (e) { lastErr = String(e && e.message || 'worker error'); if (everReady) { restart('the worker crashed: ' + lastErr); return; } state = 'failed'; emit(); pending.forEach(function (p) { p.rej(new Error(lastErr)); }); pending.clear(); };
       worker.postMessage({ type: 'load', device: dev });
     };
     // WebGPU only on roomy desktops (its fp32 model is larger); everyone else gets the compact WASM model
@@ -75,6 +85,7 @@
     /* ACCURACY: the blended voice's own pitch is measured on its first line; from then on every line is tuned so the voice really
        speaks at the pitch its design asked for (target_pitch_hz), whatever the blend happened to come out as */
     if (cv && cv.targetHz && cv.baseF0 && shape && !shape.phrase && !Array.isArray(shape.notes)) { var cal = Math.max(0.5, Math.min(2.2, cv.targetHz / cv.baseF0)) * (cv.corr || 1); shape = Object.assign({}, shape, { ratio: Math.max(0.45, Math.min(2.3, (shape.ratio || 1) / (cv.k || 1) * cal)) }); }
+    if (everReady && state === 'loading' && !mum) { var tw0 = performance.now(), a0 = arguments; return new Promise(function (res, rej) { (function wait() { if (state === 'ready') { gen.apply(null, a0).then(res, rej); return; } if (state !== 'loading' || performance.now() - tw0 > 20000) { rej(new Error('neural voice not ready')); return; } setTimeout(wait, 250); })(); }); } /* the worker is being restarted (a few seconds, the model is cached): the line waits for it instead of falling back */
     if (!worker || (state !== 'ready' && !(mum && state === 'loading'))) return Promise.reject(new Error('neural voice not ready'));
     var id = nextId++;
     { var nowQ = performance.now(); pending.forEach(function (p, k) { if (!p.started && p.t && nowQ - p.t > 30000) { pending.delete(k); try { worker.postMessage({ type: 'cancel', id: k }); } catch (e) { /* ok */ } try { p.rej(new Error('neural voice timeout (waited too long in the queue)')); } catch (e) { /* ok */ } } }); } /* a line that has waited 30 s is stale: it gives way (one long line is several sentences - those are never cut) */

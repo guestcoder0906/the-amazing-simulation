@@ -20,10 +20,10 @@
   var everReady = false, lineErrs = 0, lines = 0, bornAt = 0, retryT = 0, backoff = 2000;
   function later(why) { if (retryT) return; var d = backoff; backoff = Math.min(60000, backoff * 2); retryT = setTimeout(function () { retryT = 0; restarts = Math.max(0, restarts - 1); restart(why + ', retried'); }, d); }
   function restart(why) { if (!GO) return; if (restarts >= 6) { state = 'loading'; emit(); later(why); return; } restarts++; console.info('[neural voice] the voice worker got stuck (' + why + '): restarting it');
-    var old = worker; worker = null; try { if (old) old.terminate(); } catch (e) { /* ok */ } pending.forEach(function (p) { try { p.rej(new Error('neural voice restarting')); } catch (e) { /* ok */ } }); pending.clear();
+    var old = worker; worker = null; inFlight = null; try { if (old) old.terminate(); } catch (e) { /* ok */ } pending.forEach(function (p) { try { p.rej(new Error('neural voice restarting')); } catch (e) { /* ok */ } }); pending.clear();
     state = 'loading'; emit(); try { GO(device); } catch (e) { state = 'failed'; lastErr = String(e && e.message || e); emit(); } }
   setInterval(function () { if (restarts > 0) restarts = Math.max(0, restarts - 1); }, 600000); /* restarts allowed again over time */
-  setInterval(function () { if (state === 'ready' && worker && !pending.size && (lines >= 150 || performance.now() - bornAt > 1200000) && performance.now() - busyUntil > 8000) { restarts = Math.max(0, restarts - 1); restart('recycled after ' + lines + ' lines (fresh memory)'); } }, 5000);
+  setInterval(function () { if (state === 'ready' && worker && !pending.size && !waiting.length && (lines >= 150 || performance.now() - bornAt > 1200000) && performance.now() - busyUntil > 8000) { restarts = Math.max(0, restarts - 1); restart('recycled after ' + lines + ' lines (fresh memory)'); } }, 5000);
 
   // ---------------------------------------------------------------- device support
   function supported() {
@@ -57,14 +57,14 @@
       worker.onmessage = function (ev) {
         var m = ev.data || {};
         if (m.type === 'progress') { progress[m.file] = { loaded: m.loaded, total: m.total }; emit(); }
-        else if (m.type === 'ready') { lineErrs = 0; lines = 0; bornAt = performance.now(); backoff = 2000; if (everReady) { state = 'ready'; emit(); return; } everReady = true; /* the speed test runs while the page is still busy loading (world, Caine's model), so a slow result is NOT a reason to give up the natural voice for the whole visit: only a device that is hopelessly slow (over 4x real time) falls back */ if (m.rtf && m.rtf > 12) { /* only a device that truly cannot run the model (12x slower than speech) falls back. The start-up speed test runs while the page is at its busiest (world, characters, mouths and rig checks all loading), so a slow reading there is the page, not the device: it used to switch the natural voices off for the whole visit */ state = 'failed'; lastErr = 'device too slow for natural voices (x' + m.rtf.toFixed(2) + ' real time)'; console.info('[neural voice] ' + lastErr + '; using fallback voices'); try { worker.terminate(); } catch (e) { /* ok */ } } else { if (m.rtf > 1.3) console.info('[neural voice] slow start (x' + m.rtf.toFixed(2) + ' real time, the page was busy): keeping the natural voices'); state = 'ready'; } emit(); }
+        else if (m.type === 'ready') { lineErrs = 0; lines = 0; bornAt = performance.now(); backoff = 2000; inFlight = null; setTimeout(pump, 0); if (everReady) { state = 'ready'; emit(); return; } everReady = true; /* the speed test runs while the page is still busy loading (world, Caine's model), so a slow result is NOT a reason to give up the natural voice for the whole visit: only a device that is hopelessly slow (over 4x real time) falls back */ if (m.rtf && m.rtf > 12) { /* only a device that truly cannot run the model (12x slower than speech) falls back. The start-up speed test runs while the page is at its busiest (world, characters, mouths and rig checks all loading), so a slow reading there is the page, not the device: it used to switch the natural voices off for the whole visit */ state = 'failed'; lastErr = 'device too slow for natural voices (x' + m.rtf.toFixed(2) + ' real time)'; console.info('[neural voice] ' + lastErr + '; using fallback voices'); try { worker.terminate(); } catch (e) { /* ok */ } } else { if (m.rtf > 1.3) console.info('[neural voice] slow start (x' + m.rtf.toFixed(2) + ' real time, the page was busy): keeping the natural voices'); state = 'ready'; } emit(); }
         else if (m.type === 'start') { var ps = pending.get(m.id); if (ps && ps.arm) ps.arm(); }
         else if (m.type === 'log') { console.info('[neural voice]', m.text); }
-        else if (m.type === 'audio') { lineErrs = 0; lines++; var p = pending.get(m.id); if (p) { pending.delete(m.id); var secs = m.pcm.length / (m.sr || 24000), took = (performance.now() - Math.max(p.t, busyUntil)) / 1000; slow = secs > 0.4 && took > secs * 2.2 ? slow + 1 : Math.max(0, slow - 1); if (slow >= 3) { slow = 0; console.info('[neural voice] a few lines were slow (the page was busy): keeping the natural voices'); } /* never switched off for the visit because of a busy moment */ p.res({ pcm: m.pcm, sr: m.sr, f0: m.f0 || 0, outF0: m.outF0 || 0, starts: m.starts || null, failed: !!m.failed }); } busyUntil = performance.now(); }
+        else if (m.type === 'audio') { lineErrs = 0; lines++; done(m.id); var p = pending.get(m.id); if (p) { pending.delete(m.id); var secs = m.pcm.length / (m.sr || 24000), took = (performance.now() - Math.max(p.t, busyUntil)) / 1000; slow = secs > 0.4 && took > secs * 2.2 ? slow + 1 : Math.max(0, slow - 1); if (slow >= 3) { slow = 0; console.info('[neural voice] a few lines were slow (the page was busy): keeping the natural voices'); } /* never switched off for the visit because of a busy moment */ p.res({ pcm: m.pcm, sr: m.sr, f0: m.f0 || 0, outF0: m.outF0 || 0, starts: m.starts || null, failed: !!m.failed }); } busyUntil = performance.now(); }
         else if (m.type === 'error') {
-          if (m.id === -1 && everReady) { console.warn('[neural voice] reload failed, trying again soon:', m.text); pending.forEach(function (p) { p.rej(new Error(m.text)); }); pending.clear(); try { worker.terminate(); } catch (e) { /* ok */ } worker = null; state = 'loading'; emit(); later('reload failed'); }
+          if (m.id === -1) inFlight = null; if (m.id === -1 && everReady) { console.warn('[neural voice] reload failed, trying again soon:', m.text); pending.forEach(function (p) { p.rej(new Error(m.text)); }); pending.clear(); try { worker.terminate(); } catch (e) { /* ok */ } worker = null; state = 'loading'; emit(); later('reload failed'); }
           else if (m.id === -1) { state = 'failed'; lastErr = m.text; console.warn('[neural voice] could not load, using fallback voices:', m.text); emit(); pending.forEach(function (p) { p.rej(new Error(m.text)); }); pending.clear(); }
-          else { var q = pending.get(m.id); if (q) { pending.delete(m.id); q.rej(new Error(m.text)); } if (++lineErrs >= 2) { lineErrs = 0; restart('two lines failed in a row: ' + String(m.text).slice(0, 80)); } }
+          else { done(m.id); var q = pending.get(m.id); if (q) { pending.delete(m.id); q.rej(new Error(m.text)); } if (++lineErrs >= 2) { lineErrs = 0; restart('two lines failed in a row: ' + String(m.text).slice(0, 80)); } }
         }
       };
       worker.onerror = function (e) { lastErr = String(e && e.message || 'worker error'); if (everReady) { restart('the worker crashed: ' + lastErr); return; } state = 'failed'; emit(); pending.forEach(function (p) { p.rej(new Error(lastErr)); }); pending.clear(); };
@@ -79,25 +79,41 @@
     go('wasm');
   }
 
-  function gen(text, voice, speed, shape) {
+  /* NO BACKLOG (how game dialogue systems keep speech in time: one line at a time per speaker, a newer line REPLACES one that has not started,
+     a line that waited too long is DROPPED instead of being said late, a cap on how many voices may wait, and each sentence made just in
+     time). The model makes one sentence at a time, so lines used to pile up in the worker's queue: with several characters talking it fell
+     further and further behind - lines came out late, waited past their timeouts, and after a while the natural voices broke. Now only ONE
+     sentence is ever handed to the worker; everything else waits here, where it can be replaced, dropped or reordered:
+       - a sentence of a line already being spoken goes first (a line is never cut off half way);
+       - a new line from a speaker replaces that speaker's older lines that have not started;
+       - a line not started within 8 s (a later sentence of a line being spoken: 20 s) is dropped - it would only come out late;
+       - when three other speakers are already waiting, a new line is turned away at once (it is said with the quick voice instead). */
+  var waiting = [], inFlight = null, lineStarted = new Set(), nextLine = 1;
+  function pump() { if (inFlight !== null || !worker) return; var now = performance.now();
+    waiting = waiting.filter(function (j) { if (now - j.t > j.ttl) { try { j.rej(new Error('neural voice: dropped - too late to say it now')); } catch (e) { /* ok */ } return false; } return true; });
+    var pick = -1; for (var i = 0; i < waiting.length; i++) { var j = waiting[i]; if (!(state === 'ready' || (j.mum && state === 'loading'))) continue; if (pick < 0) { pick = i; continue; } var q = waiting[pick]; var ja = lineStarted.has(j.line) ? 0 : 1, qa = lineStarted.has(q.line) ? 0 : 1; if (ja < qa || (ja === qa && (j.lineT < q.lineT || (j.lineT === q.lineT && j.idx < q.idx)))) pick = i; }
+    if (pick < 0) return; var job = waiting.splice(pick, 1)[0]; lineStarted.add(job.line); if (lineStarted.size > 300) lineStarted = new Set([job.line]); post(job); }
+  setInterval(function () { try { pump(); } catch (e) { /* ok */ } }, 1000); /* stale lines are dropped even while nothing finishes */
+  function post(job) { var id = nextId++; inFlight = id; var now = performance.now(); busyUntil = now; pending.set(id, { res: job.res, rej: job.rej, t: now }); var ent = pending.get(id);
+    try { worker.postMessage(Object.assign({}, job.msg, { id: id })); } catch (e) { pending.delete(id); inFlight = null; job.rej(e); return; }
+    ent.arm = function () { ent.started = true; setTimeout(function () { if (pending.has(id)) { pending.delete(id); if (inFlight === id) inFlight = null; job.rej(new Error('neural voice timeout')); restart('a line took over 45 s'); } }, 45000); };
+    setTimeout(function () { if (pending.has(id) && !ent.started) restart('the voice engine did not start a line for 20 s'); }, 20000); }
+  function done(id) { if (inFlight === id) { inFlight = null; setTimeout(pump, 0); } }
+  function gen(text, voice, speed, shape, meta) {
     text = String(text == null ? '' : text).replace(/[*_~`#|<>\[\]{}^]+/g, ' ').replace(/\s{2,}/g, ' ').trim(); // never read symbols like * aloud
     var cv = CUSTOM_VOICES[voice], mum = !!(cv && cv.mode === 'mumble');
     /* ACCURACY: the blended voice's own pitch is measured on its first line; from then on every line is tuned so the voice really
        speaks at the pitch its design asked for (target_pitch_hz), whatever the blend happened to come out as */
     if (cv && cv.targetHz && cv.baseF0 && shape && !shape.phrase && !Array.isArray(shape.notes)) { var cal = Math.max(0.5, Math.min(2.2, cv.targetHz / cv.baseF0)) * (cv.corr || 1); shape = Object.assign({}, shape, { ratio: Math.max(0.45, Math.min(2.3, (shape.ratio || 1) / (cv.k || 1) * cal)) }); }
-    if (everReady && state === 'loading' && !mum) { var tw0 = performance.now(), a0 = arguments; return new Promise(function (res, rej) { (function wait() { if (state === 'ready') { gen.apply(null, a0).then(res, rej); return; } if (state !== 'loading' || performance.now() - tw0 > 20000) { rej(new Error('neural voice not ready')); return; } setTimeout(wait, 250); })(); }); } /* the worker is being restarted (a few seconds, the model is cached): the line waits for it instead of falling back */
-    if (!worker || (state !== 'ready' && !(mum && state === 'loading'))) return Promise.reject(new Error('neural voice not ready'));
-    var id = nextId++;
-    { var nowQ = performance.now(); pending.forEach(function (p, k) { if (!p.started && p.t && nowQ - p.t > 30000) { pending.delete(k); try { worker.postMessage({ type: 'cancel', id: k }); } catch (e) { /* ok */ } try { p.rej(new Error('neural voice timeout (waited too long in the queue)')); } catch (e) { /* ok */ } } }); } /* a line that has waited 30 s is stale: it gives way (one long line is several sentences - those are never cut) */
-    return new Promise(function (res, rej) {
-      var now = performance.now(); if (!pending.size) busyUntil = now; var res0 = res; res = function (r) { try { if (cv && cv.targetHz && !cv.baseF0 && r && r.f0 > 40) { cv.baseF0 = r.f0; try { var bf = JSON.parse(localStorage.getItem('nv_basef0') || '{}'); bf[voice] = r.f0; localStorage.setItem('nv_basef0', JSON.stringify(bf)); } catch (e) { /* ok */ } } else if (cv && cv.targetHz && cv.baseF0 && !cv.calibrating && r && r.outF0 > 40) cv.corr = Math.max(0.6, Math.min(1.7, (cv.corr || 1) * Math.pow(cv.targetHz / r.outF0, 0.6))); /* closed loop: each spoken line's real pitch nudges the next ones onto the design */ } catch (e) { /* ok */ } res0(r); }; pending.set(id, { res: res, rej: rej, t: now });
-      worker.postMessage({ type: 'gen', id: id, text: text, voice: voice, speed: Math.max(0.5, Math.min(2, speed || 1)), shape: mum ? null : (shape || null), device: device,
-        mix: cv ? cv.mix || null : null, seed: cv ? cv.seed : 0, vary: cv ? cv.vary : 0, fx: cv ? cv.fx || null : null, lang: cv ? cv.lang || null : null, mode: mum ? 'mumble' : null, mumble: mum ? cv.mumble : null });
-      /* WAITING and MAKING are timed separately: with several characters talking, lines queue up behind each other, and a 45 s clock
-         that started at queueing timed out lines that had not even begun (after a while every line fell back). A line gets 45 s once the
-         model STARTS it; one that waited over 90 s in the queue is no longer timely and is skipped (the worker never makes it) */
-      var ent = pending.get(id); var qT = setTimeout(function () { if (pending.has(id) && !ent.started) { var anyOn = false; pending.forEach(function (p) { if (p.started) anyOn = true; }); if (!anyOn) { restart('lines waited 90 s and none started'); return; } pending.delete(id); try { worker.postMessage({ type: 'cancel', id: id }); } catch (e) { /* ok */ } rej(new Error('neural voice timeout (waited too long in the queue)')); } }, 90000);
-      if (ent) ent.arm = function () { ent.started = true; clearTimeout(qT); setTimeout(function () { if (pending.has(id)) { pending.delete(id); rej(new Error('neural voice timeout')); restart('a line took over 45 s'); } }, 45000); };
+    if (!(state === 'ready' || (state === 'loading' && (everReady || mum)))) return Promise.reject(new Error('neural voice not ready')); /* (during a quick restart the line waits here, with its time limit) */
+    meta = meta || {}; var who = String(meta.who || voice), line = String(meta.line || ('x' + (nextLine++))), idx = +meta.idx || 0;
+    if (idx === 0) waiting = waiting.filter(function (j) { if (j.who === who && j.line !== line && !lineStarted.has(j.line)) { try { j.rej(new Error('neural voice: replaced by a newer line from the same speaker')); } catch (e) { /* ok */ } return false; } return true; });
+    if (idx === 0) { var others = new Set(); waiting.forEach(function (j) { if (j.who !== who) others.add(j.who); }); if (others.size >= 3) return Promise.reject(new Error('neural voice busy: too many voices waiting')); }
+    var msg = { type: 'gen', text: text, voice: voice, speed: Math.max(0.5, Math.min(2, speed || 1)), shape: mum ? null : (shape || null), device: device,
+      mix: cv ? cv.mix || null : null, seed: cv ? cv.seed : 0, vary: cv ? cv.vary : 0, fx: cv ? cv.fx || null : null, lang: cv ? cv.lang || null : null, mode: mum ? 'mumble' : null, mumble: mum ? cv.mumble : null };
+    return new Promise(function (res0, rej) {
+      var res = function (r) { try { if (cv && cv.targetHz && !cv.baseF0 && r && r.f0 > 40) { cv.baseF0 = r.f0; try { var bf = JSON.parse(localStorage.getItem('nv_basef0') || '{}'); bf[voice] = r.f0; localStorage.setItem('nv_basef0', JSON.stringify(bf)); } catch (e) { /* ok */ } } else if (cv && cv.targetHz && cv.baseF0 && !cv.calibrating && r && r.outF0 > 40) cv.corr = Math.max(0.6, Math.min(1.7, (cv.corr || 1) * Math.pow(cv.targetHz / r.outF0, 0.6))); /* closed loop: each spoken line's real pitch nudges the next ones onto the design */ } catch (e) { /* ok */ } res0(r); };
+      waiting.push({ who: who, line: line, idx: idx, lineT: +meta.lineT || performance.now(), t: performance.now(), ttl: +meta.ttl || (idx ? 20000 : 8000), mum: mum, msg: msg, res: res, rej: rej }); pump();
     });
   }
 

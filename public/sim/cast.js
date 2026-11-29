@@ -1762,10 +1762,11 @@ RPC.drawEye = function (pen, E, s, sp, skin, ink = '#120d18') {
     for (const p of C.parts) { mix(p.k || 0); if (p.join) { mix(p.join.k); mix(p.join.r); } for (const c of (p.color || '').split('')) mix(c.charCodeAt(0)); mix(p.bones.length); mix(8); }
     for (const k of ['voxel', 'targetTris', 'tile', 'groove', 'lumps', 'seamWidth', 'grime']) mix(spec[k]);
     for (const c of JSON.stringify([spec.tpose || [], spec.rigid || []])) mix(c.charCodeAt(0));
+    for (const c of JSON.stringify((spec.parts || []).map((q) => (q && q.piece ? [q.id, q.piece, q.surface || '', q.mat || null] : 0)))) mix(c.charCodeAt(0));
     return h >>> 0;
   }
   // swap the sculpted skin in: kept pieces (eyes, nose, lids, decals, accessories) conform to it
-  const MATS = { plush: { rough: 1, sheen: 0.7, sheenRough: 0.5 }, felt: { rough: 1, sheen: 0.55, sheenRough: 0.6 }, rubber: { rough: 0.34, clearcoat: 0.55, ccRough: 0.25 }, plastic: { rough: 0.4, clearcoat: 0.3, ccRough: 0.4 } };
+  const MATS = { plush: { rough: 1, sheen: 0.7, sheenRough: 0.5 }, felt: { rough: 1, sheen: 0.55, sheenRough: 0.6 }, rubber: { rough: 0.34, clearcoat: 0.55, ccRough: 0.25 }, plastic: { rough: 0.4, clearcoat: 0.3, ccRough: 0.4 }, metal: { rough: 0.3, metal: 0.85, clearcoat: 0.15, ccRough: 0.3 }, cloth: { rough: 0.95, sheen: 0.45, sheenRough: 0.75 }, leather: { rough: 0.6, clearcoat: 0.12, ccRough: 0.5 }, wood: { rough: 0.78 }, ceramic: { rough: 0.25, clearcoat: 0.6, ccRough: 0.1 }, glass: { rough: 0.06, clearcoat: 1, ccRough: 0.04 } };
   function apply(ch, spec, mesh) {
     if (!mesh.N) mesh.N = normalsOf(mesh.P, mesh.I);
     if (spec.conform) conform(ch, mesh, spec.conform);
@@ -1780,6 +1781,8 @@ RPC.drawEye = function (pen, E, s, sp, skin, ink = '#120d18') {
     const base = MATS[spec.surface] || MATS.plush;
     const mat = { key: 'organic', name: spec.name, color: '#ffffff', vertexColors: true, organic: spec.surface, sculpted: true, ...base, ...(spec.mat || {}) };
     ch.mats.organic = mat; meshes.unshift({ ...mesh, name: spec.name, mat });
+    (ch._extraMeshes || []).forEach((x, k) => { const look = x.surface ? (MATS[x.surface] || {}) : { ...base, ...(spec.mat || {}) }; const pm = { key: 'piece' + k, name: (spec.name || 'Body') + '_' + x.name, color: '#ffffff', vertexColors: true, sculpted: true, ...look, ...(x.mat || {}) };
+      ch.mats['piece' + k] = pm; meshes.push({ ...x.mesh, N: x.mesh.N || normalsOf(x.mesh.P, x.mesh.I), name: pm.name, mat: pm, piece: x.rigid ? 'rigid' : 'soft' }); }); /* separate pieces: own mesh, own material, same skeleton */
     ch.meshes = meshes; ch.organic = { name: spec.name, verts: mesh.P.length / 3, sculpted: true };
     return ch;
   }
@@ -3738,12 +3741,28 @@ function softenRoot(ch, spec, mesh, ids) { try { const set = new Set(ids); const
     const W = new Map(); for (let k = 0; k < 4; k++) { const w = mesh.SW[v * 4 + k]; if (w > 0) W.set(mesh.SI[v * 4 + k], (W.get(mesh.SI[v * 4 + k]) || 0) + w * keep); } W.set(pb, (W.get(pb) || 0) + (1 - keep));
     const top = [...W].sort((a, b) => b[1] - a[1]).slice(0, 4); const sm = top.reduce((q, e) => q + e[1], 0) || 1; for (let k = 0; k < 4; k++) { mesh.SI[v * 4 + k] = top[k] ? top[k][0] : 0; mesh.SW[v * 4 + k] = top[k] ? top[k][1] / sm : 0; } }
   return mesh; } catch (e) { return mesh; } }
+/* SEPARATE PIECES, AS GAME CHARACTERS ARE BUILT (modular meshes on ONE shared skeleton): the skin is one sculpt, and anything worn, attached
+   or made of another material is its own mesh. A sculpt part marked piece: 'rigid' (armour, a helmet, visor, goggles, a shell, buttons, a
+   crown, a gadget) is bound 100% to its own bone - like a prop on a bone socket - so it moves exactly with it and never bends or stretches;
+   piece: 'soft' (a cape, skirt, scarf, sleeve, tail, a separate limb) is skinned across its own bones like the body, and near its root it
+   shares weight with the bone it grows from, so it stays attached and bends with the body. Each piece can have its own surface (metal,
+   cloth, plastic, glass...) and material. A piece never fuses with the body (it is sculpted on its own), and every part under it belongs to
+   it unless that part is a piece of its own. */
+function declaredPieces(spec, skip) { const out = []; const isP = (q) => q && (q.piece === true || q.piece === 'rigid' || q.piece === 'soft');
+  for (const q of spec.parts) { if (!isP(q) || skip.has(q.id)) continue; const ids = new Set([q.id]); let grew = true; while (grew) { grew = false; for (const r of spec.parts) if (r && !ids.has(r.id) && ids.has(r.parent) && !isP(r) && !skip.has(r.id)) { ids.add(r.id); grew = true; } }
+    out.push({ root: q, ids: [...ids], rigid: q.piece === 'rigid' || (q.piece === true && q.rigid === true), surface: typeof q.surface === 'string' ? q.surface : null, mat: q.mat && typeof q.mat === 'object' ? q.mat : null, name: String(q.id) }); }
+  return out.slice(0, 16); }
 function aiSculpt(ch, spec, so) { const build = (sp, o) => RPC.sculpt.build(ch, sp, o || so); const hs = hingeSplit(ch, spec); const hingeIds = hs ? hs.ids : [];
-  let main = build(hingeIds.length ? restSpec(spec, hingeIds) : spec); let stats = { ...main.stats }; let mesh = main.mesh;
-  const fused = fusedGroups(spec, main.stats.contacts, new Set(hingeIds)); /* any parts that touched where they should not, decided from this character's own part tree */
-  if (fused.length) { try { const body = build(restSpec(spec, [...hingeIds, ...fused.flat()])); let m = body.mesh; for (const g of fused) { const r = build(pieceSpec(spec, g), { ...so, targetTris: so.targetTris ? Math.max(3000, Math.round(so.targetTris * 0.25)) : undefined }); m = mergeMeshes(m, softenRoot(ch, spec, r.mesh, g)); } mesh = m; stats = { ...body.stats, separatePieces: fused }; ch.separatePieces = fused; } catch (e) { console.warn('[parts] separate piece sculpt failed, keeping one skin', ch.id, e); } }
+  const decl = declaredPieces(spec, new Set(hingeIds)); const declIds = decl.flatMap((d) => d.ids); const away = [...hingeIds, ...declIds];
+  let main = build(away.length ? restSpec(spec, away) : spec); let stats = { ...main.stats }; let mesh = main.mesh;
+  const fused = fusedGroups(spec, main.stats.contacts, new Set(away)); /* any parts that touched where they should not, decided from this character's own part tree */
+  if (fused.length) { try { const body = build(restSpec(spec, [...away, ...fused.flat()])); let m = body.mesh; for (const g of fused) { const r = build(pieceSpec(spec, g), { ...so, targetTris: so.targetTris ? Math.max(3000, Math.round(so.targetTris * 0.25)) : undefined }); m = mergeMeshes(m, softenRoot(ch, spec, r.mesh, g)); } mesh = m; stats = { ...body.stats, separatePieces: fused }; ch.separatePieces = fused; } catch (e) { console.warn('[parts] separate piece sculpt failed, keeping one skin', ch.id, e); } }
   if (hs) { const r2 = build(pieceSpec(spec, hingeIds), { ...so, targetTris: so.targetTris ? Math.max(2000, Math.round(so.targetTris * 0.2)) : undefined }); mesh = mergeMeshes(mesh, softenHinge(ch, r2.mesh, hingeIds)); stats = { ...stats, hinge: { parts: hingeIds, tris: r2.stats.tris } }; ch.hingeParts = hingeIds; }
-  return { mesh, stats }; }
+  const extra = []; for (const d of decl) { try { let ps = pieceSpec(spec, d.ids); if (d.rigid) ps = { ...ps, parts: ps.parts.map((q) => ({ ...q, rigid: true })) };
+      const r = build(ps, { ...so, targetTris: so.targetTris ? Math.max(1500, Math.round(so.targetTris * 0.22)) : undefined }); let pm = r.mesh; if (!d.rigid && d.root.parent) pm = softenRoot(ch, spec, pm, d.ids);
+      extra.push({ mesh: pm, name: d.name, surface: d.surface, mat: d.mat, rigid: d.rigid, parts: d.ids }); } catch (e) { console.warn('[pieces] could not sculpt the piece', d.name, '- it is left out', e); } }
+  if (extra.length) stats = { ...stats, pieces: extra.map((x) => x.name + (x.rigid ? ' (rigid)' : ' (soft)')) };
+  return { mesh, stats, extra }; }
 RPC.build = (id) => {
   const ch = RPC.builders[id]();
   if (ch.sculpt && RPC.sculpt) {
@@ -3751,13 +3770,13 @@ RPC.build = (id) => {
     try {
       const spec = ch.sculpt(ch); let mesh = null; const D = RPC.SCULPT_DATA && RPC.SCULPT_DATA[id];
       if (D && D.bytes && !RPC.SCULPT_LIVE) { const sig = RPC.sculpt.signature(ch, spec); if (D.head.sig === sig || D.trust) mesh = RPC.organic.unpack(D.head, D.bytes); /* trust: shipped data made from this exact, unchanged builder (its fingerprint came from an older engine) */ else console.info('[sculpt] saved body data for', id, 'is from an older builder: it is rebuilt fresh (a little slower to load, same result)'); }
-      let ck = null; if (!mesh) { try { ck = (RPC.SCULPT_LIVE ? 'L:' : 'D:') + (ch._aiMade ? 'ai:' : '') + [spec.voxel, spec.targetTris, spec.smoothPasses, spec.surface].join(',') + ':' + RPC.sculpt.signature(ch, spec); const hit = RPC._meshC && RPC._meshC.get(ck); if (hit) { mesh = cloneMeshData(hit.mesh); ch.sculptStats = hit.stats; if (hit.hinge) ch.hingeParts = hit.hinge.slice(); if (hit.sep) ch.separatePieces = hit.sep.map((g) => g.slice()); } } catch (e) { ck = null; } } /* a copy of a character already sculpted in this visit (same builder, same body): its finished mesh is reused */
+      let ck = null; if (!mesh) { try { ck = (RPC.SCULPT_LIVE ? 'L:' : 'D:') + (ch._aiMade ? 'ai:' : '') + [spec.voxel, spec.targetTris, spec.smoothPasses, spec.surface].join(',') + ':' + RPC.sculpt.signature(ch, spec); const hit = RPC._meshC && RPC._meshC.get(ck); if (hit) { mesh = cloneMeshData(hit.mesh); ch.sculptStats = hit.stats; if (hit.hinge) ch.hingeParts = hit.hinge.slice(); if (hit.sep) ch.separatePieces = hit.sep.map((g) => g.slice()); if (hit.extra) ch._extraMeshes = hit.extra.map((x) => ({ ...x, mesh: cloneMeshData(x.mesh) })); } } catch (e) { ck = null; } } /* a copy of a character already sculpted in this visit (same builder, same body): its finished mesh is reused */
       if (!mesh) { /* AI-made characters are sculpted live on the page: unlimited, one took tens of seconds (the page froze, a big one ran out of memory).
            They get limits a little finer than a draft - the shipped cast keeps its own full detail */
         const so = RPC.SCULPT_LIVE ? (ch._aiMade ? { voxel: Math.max(spec.voxel || 0.0024, 0.0034), targetTris: Math.min(spec.targetTris || 36000, 36000) } : {}) : { voxel: Math.max(spec.voxel, 0.0042), targetTris: Math.min(spec.targetTris, 26000) }; let done = false; /* AI-made characters: separate hinged jaws and, where they would fuse, separate arms (the shipped cast keeps its own skin exactly) */
-        if (ch._aiMade) { try { const out = aiSculpt(ch, spec, so); mesh = out.mesh; ch.sculptStats = out.stats; done = true; } catch (e) { console.warn('[sculpt] separate pieces failed, using one skin', id, e); } }
+        if (ch._aiMade) { try { const out = aiSculpt(ch, spec, so); mesh = out.mesh; ch.sculptStats = out.stats; ch._extraMeshes = out.extra && out.extra.length ? out.extra : null; done = true; } catch (e) { console.warn('[sculpt] separate pieces failed, using one skin', id, e); } }
         if (!done) { const r = RPC.sculpt.build(ch, spec, so); mesh = r.mesh; ch.sculptStats = r.stats; }
-        if (ck) { try { RPC._meshC = RPC._meshC || new Map(); RPC._meshC.set(ck, { mesh: cloneMeshData(mesh), stats: ch.sculptStats, hinge: ch.hingeParts ? ch.hingeParts.slice() : null, sep: ch.separatePieces ? ch.separatePieces.map((g) => g.slice()) : null }); while (RPC._meshC.size > 6) RPC._meshC.delete(RPC._meshC.keys().next().value); try { if (RPC.sculptCacheSave) RPC.sculptCacheSave(ck, RPC._meshC.get(ck)); } catch (e2) { /* storage off */ } } catch (e) { /* ok */ } } }
+        if (ck) { try { RPC._meshC = RPC._meshC || new Map(); RPC._meshC.set(ck, { mesh: cloneMeshData(mesh), stats: ch.sculptStats, hinge: ch.hingeParts ? ch.hingeParts.slice() : null, sep: ch.separatePieces ? ch.separatePieces.map((g) => g.slice()) : null, extra: ch._extraMeshes ? ch._extraMeshes.map((x) => ({ ...x, mesh: cloneMeshData(x.mesh) })) : null }); while (RPC._meshC.size > 6) RPC._meshC.delete(RPC._meshC.keys().next().value); try { if (RPC.sculptCacheSave) RPC.sculptCacheSave(ck, RPC._meshC.get(ck)); } catch (e2) { /* storage off */ } } catch (e) { /* ok */ } } }
       RPC.sculpt.apply(ch, spec, mesh); ch.sculptSpec = spec;
       // the pose the limbs were sculpted and weight-painted in (arms/flippers/wings out, legs apart), listed right after the rest pose
       if (spec.tpose && spec.tpose.length && ch.poses) { const P = {}; const tp = { rot: Object.fromEntries(spec.tpose.map((g) => [g.bones[0], [0, 0, g.angle]])) };
@@ -9469,7 +9488,7 @@ function castMain() {
         g.setIndex(new THREE.BufferAttribute(M.I, 1));
         g.computeBoundingSphere(); g.computeBoundingBox();
         const mesh = new THREE.SkinnedMesh(g, this.makeMat(M.mat));
-        mesh.name = M.name; mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false; MESH_CAST.set(mesh, this);
+        mesh.name = M.name; mesh.userData.piece = M.piece || null; mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false; MESH_CAST.set(mesh, this);
         this.group.add(mesh); this.meshes.push(mesh); if (M.mat && M.mat.order) mesh.renderOrder = M.mat.order;
         if (M.mat && M.mat.lidMask && mesh.material.map) { // the eyelids' hole: drawn first, depth only, it hides the whites and pupils under a lid
           const mm = new THREE.MeshBasicMaterial({ map: mesh.material.map, alphaTest: 0.1, colorWrite: false, // (cut a little wider than the lid's drawn edge: the eye white's rim and its filtered fringe never peek out under a lid; the lid's ink line covers the seam)
@@ -9489,7 +9508,7 @@ function castMain() {
     }
     layer(key) { return this.ch.layers.find((l) => l.key === key); }
     makeMat(def) {
-      const m = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(def.color), roughness: def.rough ?? 0.8, metalness: 0 });
+      const m = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(def.color), roughness: def.rough ?? 0.8, metalness: def.metal ?? 0 });
       if (def.sheen) { m.sheen = def.sheen; m.sheenColor = new THREE.Color(def.sheenColor || '#ffffff'); m.sheenRoughness = def.sheenRough ?? 0.5; }
       if (def.clearcoat) { m.clearcoat = def.clearcoat; m.clearcoatRoughness = def.ccRough ?? 0.1; }
       if (def.emissive) { m.emissive = new THREE.Color(def.emissive); m.emissiveIntensity = def.emissiveI ?? 0.3; }
@@ -10605,7 +10624,7 @@ function castMain() {
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(M.P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(M.N, 3)); g.setAttribute('uv', new THREE.BufferAttribute(M.UV, 2));
       if (M.C) { const lin = new Float32Array(M.C.length); for (let i = 0; i < lin.length; i++) { const c = M.C[i]; lin[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); } g.setAttribute('color', new THREE.BufferAttribute(lin, 3)); }
       g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(M.SI, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(M.SW, 4)); g.setIndex(new THREE.BufferAttribute(M.I, 1)); g.computeBoundingSphere();
-      const mesh = new THREE.SkinnedMesh(g, Cast.prototype.makeMat.call(mk, M.mat)); mesh.name = M.name; mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false; group.add(mesh); meshes.push(mesh);
+      const mesh = new THREE.SkinnedMesh(g, Cast.prototype.makeMat.call(mk, M.mat)); mesh.name = M.name; mesh.userData.piece = M.piece || null; mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false; group.add(mesh); meshes.push(mesh);
       if (typeof charLook === 'function') charLook(mesh.material);
     }
     group.updateMatrixWorld(true); for (const m of meshes) m.bind(skeleton);

@@ -9655,7 +9655,7 @@ function castMain() {
       this.syncToBones(true); this.group.updateMatrixWorld(true); this.updateHandles(true);
       return true;
     }
-    centerWorld(out = new THREE.Vector3()) { const b = this.bones[this.ch.bi[this.ch.labelBone || 'Torso_Upper']]; return b.getWorldPosition(out); }
+    centerWorld(out = new THREE.Vector3()) { let b = this.bones[this.ch.bi[this.ch.labelBone || 'Torso_Upper']]; if (!b) { if (this._ctrBone === undefined) { const B = this.ch.bones; let cx = 0, cy = 0, cz = 0, n = 0; for (const q of B) if (q && q.pos) { cx += q.pos[0]; cy += q.pos[1]; cz += q.pos[2]; n++; } let bi = -1, bd = Infinity; if (n) { cx /= n; cy /= n; cz /= n; B.forEach((q, i) => { if (!q || !q.pos || !this.bones[i]) return; const d = (q.pos[0] - cx) ** 2 + (q.pos[1] - cy) ** 2 + (q.pos[2] - cz) ** 2; if (d < bd) { bd = d; bi = i; } }); } this._ctrBone = bi; } b = this._ctrBone >= 0 ? this.bones[this._ctrBone] : null; } /* a rig without a 'Torso_Upper' bone (a ball, a bowl, a creature): the bone at the middle of its own skeleton */ return b ? b.getWorldPosition(out) : this.group.getWorldPosition(out); }
   }
 
   // ---------- scene objects ----------

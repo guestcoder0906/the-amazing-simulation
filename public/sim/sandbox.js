@@ -2584,7 +2584,14 @@ function marksFromViews(c, views, r) { if (!r || !Array.isArray(r.views)) return
   if (!marks.length) return null; let rays = marks.map((x) => x.ray); let X = meetRays(rays);
   if (X && rays.length >= 3) { const ds = rays.map((q) => rayDist(X, q)); const worst = ds.indexOf(Math.max(...ds)); const rest = rays.filter((_, i) => i !== worst); const X2 = meetRays(rest); if (X2 && Math.max(...rest.map((q) => rayDist(X2, q))) < ds[worst] * 0.5) { X = X2; rays = rest; } } /* one view that disagrees with the others is left out */
   if (!X) { const m0 = marks.find((x) => x.k === 0) || marks[0]; const hit = new THREE.Raycaster(m0.ray.o, m0.ray.d).intersectObjects(faceTargets(c), false)[0]; if (!hit) return null; X = hit.point.clone(); } /* only one view showed it: its own hit on the skin */
-  const sk = nearestSkinRest(c, X); if (!sk) return null;
+  /* ON THE SKIN THE VIEWS AGREE ON: each marking view's line of sight hits the first skin THAT view sees at its mark; the mouth is where most of
+     those hits agree (a long nose overhanging the mouth is hit by at most the one view it blocks, and is outvoted; snapping to whatever skin was
+     nearest the meeting point picked such a nose, and the mouth was cut open along it). Ties go to the hit nearest the meeting point; with no
+     hits at all, the nearest skin point is used. */
+  let sk = null; { const tg = faceTargets(c); const H = []; for (const x of marks) { const h = new THREE.Raycaster(x.ray.o, x.ray.d).intersectObjects(tg, false)[0]; if (h) H.push(h); }
+    const mp0 = mouthPoint(c, { at: [0, 0, 0] }); const sc0 = (views[0] && views[0].sc) || 1; const r0 = Math.max(0.006, (mp0 ? mp0.W : 0.2) * sc0 * 0.12);
+    let best = null; for (const h of H) { let sup = 0; for (const g of H) if (g.point.distanceTo(h.point) < r0) sup++; const d = h.point.distanceTo(X); if (!best || sup > best.sup || (sup === best.sup && d < best.d)) best = { sup, d, h }; }
+    if (best) { const rp = hitToRest(c, best.h); if (rp) sk = { rest: rp, world: best.h.point.clone(), d: best.d, sup: best.sup }; } if (!sk) sk = nearestSkinRest(c, X); } if (!sk) return null;
   let width = 0; for (const x of marks) { if (!x.L || !x.R || (x.k !== 0 && x.k !== 1)) continue; const dist = x.V.cam.position.distanceTo(sk.world); const viewW = 2 * dist * Math.tan(x.V.fov * Math.PI / 360); const span = Math.abs(x.R[0] - x.L[0]) * viewW / (x.k === 1 ? Math.cos(0.75) : 1); width = Math.max(width, span / x.V.sc); if (x.k === 0) break; }
   if (!(width > 1e-4)) { const mp = mouthPoint(c, { at: [0, 0, 0] }); width = mp ? mp.W * 0.42 : 0.04; }
   return { at: sk.rest.toArray(), width, views: rays.length }; }
